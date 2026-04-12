@@ -30,12 +30,12 @@ cargo run --release -- \
 
 输出：
 
-- `incremental.ddl`：结构对齐（`CREATE TABLE`、列级 `ALTER`、注释掉的 `DROP` 提示等）
-- `incremental.dml`：数据对齐（有主键时生成 `INSERT`/`UPDATE`/`DELETE`；无主键时仅输出 multiset 估算说明）
+- `incremental.ddl`：结构对齐（`CREATE TABLE`、列级 `ALTER`、注释掉的 `DROP` 提示等），并包含**索引**、**CHECK 约束**、**外键**（靠后集中输出）、**用户触发器**、**序列 OWNED BY** 等对象的增量语句
+- `incremental.dml`：数据对齐（有主键：`INSERT`/`UPDATE`/`DELETE`；无主键：按 `ctid` + 行 `md5`  multiset 对齐，生成逐行 `DELETE` 与从源库取值字面量的 `INSERT`）
 - `summary.txt`：中文汇总（版本号、表结构变化描述、按表的增删改条数）
 
 ## 说明与限制
 
 - 数据对比默认覆盖**源库中全部用户基表**；`--tables` 可限定表集合（`schema.table` 或默认 `public` 下的表名）。
-- 无主键表无法安全生成逐行 DML，工具会按行内容哈希给出**插入/删除数量估算**，不生成逐行语句。
+- 无主键表使用物理 `ctid` 定位需删除的多余行；**重复执行同一批 DML 前应确保目标表未被 VACUUM FULL 等改写 ctid**，否则需重新生成。
 - 跨类型 `ALTER ... TYPE ... USING` 等复杂场景可能需要人工复核。

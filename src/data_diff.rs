@@ -36,7 +36,7 @@ pub async fn diff_table_data(
     }
 
     if schema.primary_key.is_empty() {
-        multiset_diff_no_pk(source, target, tid, &common_cols, &mut out).await?;
+        multiset_diff_no_pk(source, target, tid, schema, &common_cols, &mut out).await?;
         return Ok(out);
     }
 
@@ -74,10 +74,7 @@ pub async fn append_full_table_copy(
     let sql = format!("SELECT t.ctid::text, {sel_cols} FROM {} t", tid.qualified());
     let rows = source.query(&sql, &[]).await?;
 
-    let ch = out
-        .per_table
-        .entry(tid.qualified())
-        .or_default();
+    let ch = out.per_table.entry(tid.qualified()).or_default();
 
     for row in rows {
         let ctid: String = row.get(0);
@@ -164,21 +161,37 @@ async fn multiset_diff_no_pk(
     source: &Client,
     target: &Client,
     tid: &TableId,
+    schema: &TableSchema,
     cols: &[String],
     out: &mut DataDiffResult,
 ) -> Result<()> {
     let hsql = row_hash_sql(cols, tid);
-    let sql = format!("SELECT {hsql} AS h FROM {}", tid.qualified());
+    let sql = format!(
+        "SELECT ({hsql}) AS h, t.ctid::text AS ctid FROM {} t",
+        tid.qualified()
+    );
 
-    let mut src_counts: HashMap<Vec<u8>, i64> = HashMap::new();
+    let mut src_by_hash: HashMap<Vec<u8>, Vec<String>> = HashMap::new();
     for row in source.query(&sql, &[]).await? {
         let h: Vec<u8> = row.get(0);
-        *src_counts.entry(h).or_insert(0) += 1;
+        let ctid: String = row.get(1);
+        src_by_hash.entry(h).or_default().push(ctid);
     }
-    let mut tgt_counts: HashMap<Vec<u8>, i64> = HashMap::new();
+
+    let mut tgt_by_hash: HashMap<Vec<u8>, Vec<String>> = HashMap::new();
     for row in target.query(&sql, &[]).await? {
         let h: Vec<u8> = row.get(0);
-        *tgt_counts.entry(h).or_insert(0) += 1;
+        let ctid: String = row.get(1);
+        tgt_by_hash.entry(h).or_default().push(ctid);
+    }
+
+    let mut src_counts: HashMap<Vec<u8>, i64> = HashMap::new();
+    for (h, v) in &src_by_hash {
+        src_counts.insert(h.clone(), v.len() as i64);
+    }
+    let mut tgt_counts: HashMap<Vec<u8>, i64> = HashMap::new();
+    for (h, v) in &tgt_by_hash {
+        tgt_counts.insert(h.clone(), v.len() as i64);
     }
 
     let mut inserts = 0usize;
@@ -196,6 +209,46 @@ async fn multiset_diff_no_pk(
         }
     }
 
+    out.dml.push(format!(
+        "-- 表 {} 无主键：按物理行 (ctid) + 整行 md5 对齐；DELETE 使用子查询限定单行，INSERT 从源库拉取对应行。\n",
+        tid.qualified()
+    ));
+
+    // 目标库多出的重复行：按哈希 multiset 删除多余物理行
+    for (h, tgt_ctids) in &tgt_by_hash {
+        let sc = src_counts.get(h).copied().unwrap_or(0);
+        let tc = tgt_ctids.len() as i64;
+        if tc <= sc {
+            continue;
+        }
+        let excess = (tc - sc) as usize;
+        let mut sorted = tgt_ctids.clone();
+        sorted.sort();
+        for ctid in sorted.iter().take(excess) {
+            out.dml.push(format!(
+                "DELETE FROM {} t WHERE t.ctid = '{}'::tid;",
+                tid.qualified(),
+                ctid.replace('\'', "''")
+            ));
+        }
+    }
+
+    // 源库多出的行：在目标库插入
+    for (h, src_ctids) in &src_by_hash {
+        let tc = tgt_counts.get(h).copied().unwrap_or(0);
+        let sc = src_ctids.len() as i64;
+        if sc <= tc {
+            continue;
+        }
+        let excess = (sc - tc) as usize;
+        let mut sorted = src_ctids.clone();
+        sorted.sort();
+        for ctid in sorted.iter().take(excess) {
+            let ins = build_insert_from_ctid(source, tid, schema, cols, ctid).await?;
+            out.dml.push(ins);
+        }
+    }
+
     if inserts + deletes > 0 {
         out.per_table.insert(
             tid.qualified(),
@@ -207,12 +260,40 @@ async fn multiset_diff_no_pk(
         );
     }
 
-    out.dml.push(format!(
-        "-- 表 {} 无主键：仅按整行哈希 multiset 估算插入/删除数量；未生成逐行 DML（避免重复行歧义）。\n",
-        tid.qualified()
-    ));
-
     Ok(())
+}
+
+async fn build_insert_from_ctid(
+    source: &Client,
+    tid: &TableId,
+    schema: &TableSchema,
+    cols: &[String],
+    ctid: &str,
+) -> Result<String> {
+    let where_sql = "t.ctid = $1::tid";
+    let params: [&(dyn ToSql + Sync); 1] = [&ctid];
+    let mut vals = Vec::new();
+    for cname in cols {
+        let ctype = schema
+            .columns
+            .iter()
+            .find(|c| c.name == *cname)
+            .map(|c| c.type_sql.as_str())
+            .unwrap_or("text");
+        let lit = quote_cell(source, tid, cname, ctype, where_sql, &params).await?;
+        vals.push(lit);
+    }
+    let col_list = cols
+        .iter()
+        .map(|c| quote_ident(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!(
+        "INSERT INTO {} ({}) VALUES ({});",
+        tid.qualified(),
+        col_list,
+        vals.join(", ")
+    ))
 }
 
 async fn pk_diff(

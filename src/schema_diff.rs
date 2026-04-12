@@ -4,6 +4,9 @@ use anyhow::Result;
 
 use crate::emit::quote_ident;
 use crate::introspect::{ColumnDef, TableId, TableSchema};
+use crate::relation_objects::{
+    ddl_for_new_table_from_source, diff_relation_objects_for_shared_table, RelationObjects,
+};
 
 #[derive(Debug, Default)]
 pub struct SchemaDiff {
@@ -20,8 +23,11 @@ pub fn diff_schemas(
     target_tables: &BTreeSet<TableId>,
     source_schemas: &BTreeMap<TableId, TableSchema>,
     target_schemas: &BTreeMap<TableId, TableSchema>,
+    source_objs: &BTreeMap<TableId, RelationObjects>,
+    target_objs: &BTreeMap<TableId, RelationObjects>,
 ) -> Result<SchemaDiff> {
     let mut out = SchemaDiff::default();
+    let mut fk_ddls: Vec<String> = Vec::new();
 
     // 目标库多出的表：生成带注释的 DROP（默认注释掉，避免误删）
     for tid in target_tables.difference(source_tables) {
@@ -43,8 +49,13 @@ pub fn diff_schemas(
             .get(tid)
             .ok_or_else(|| anyhow::anyhow!("缺少源表结构: {}", tid.qualified()))?;
         out.ddl.push(build_create_table(s));
+        let obj = source_objs.get(tid).cloned().unwrap_or_default();
+        let extra = ddl_for_new_table_from_source(tid, &obj, &mut fk_ddls);
+        if !extra.is_empty() {
+            out.ddl.push(extra.join("\n"));
+        }
         out.table_descriptions.push(format!(
-            "表 {}：新增表（目标库将执行 CREATE）",
+            "表 {}：新增表（目标库将执行 CREATE 及索引/约束/触发器等）",
             tid.qualified()
         ));
     }
@@ -160,6 +171,28 @@ pub fn diff_schemas(
                 parts.len()
             ));
         }
+
+        let s_obj = source_objs.get(tid).cloned().unwrap_or_default();
+        let t_obj = target_objs.get(tid).cloned().unwrap_or_default();
+        let rel_ddl = diff_relation_objects_for_shared_table(tid, &s_obj, &t_obj, &mut fk_ddls);
+        if !rel_ddl.is_empty() {
+            out.ddl.push(format!(
+                "-- 表 {} 的索引 / CHECK / 外键 / 触发器 / 序列归属\n{}",
+                tid.qualified(),
+                rel_ddl.join("\n")
+            ));
+            out.table_descriptions.push(format!(
+                "表 {}：索引或约束或触发器等对象存在差异（已生成增量 DDL）",
+                tid.qualified()
+            ));
+        }
+    }
+
+    if !fk_ddls.is_empty() {
+        out.ddl.push(format!(
+            "-- 外键约束（靠后执行，避免被引用表尚未就绪）\n{}",
+            fk_ddls.join("\n")
+        ));
     }
 
     Ok(out)

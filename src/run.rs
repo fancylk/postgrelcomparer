@@ -9,6 +9,7 @@ use crate::data_diff::{append_full_table_copy, diff_table_data, DataDiffResult};
 use crate::introspect::{
     fetch_server_info, fetch_table_schema, list_user_base_tables, TableId, TableSchema,
 };
+use crate::relation_objects::{fetch_relation_objects, RelationObjects};
 use crate::schema_diff::diff_schemas;
 use crate::summary::build_summary;
 
@@ -68,11 +69,22 @@ pub async fn run(args: Args) -> Result<()> {
         }
     }
 
+    let mut source_objs: BTreeMap<TableId, RelationObjects> = BTreeMap::new();
+    let mut target_objs: BTreeMap<TableId, RelationObjects> = BTreeMap::new();
+    for id in &compare_set {
+        source_objs.insert(id.clone(), fetch_relation_objects(&source, id).await?);
+        if target_ids.contains(id) {
+            target_objs.insert(id.clone(), fetch_relation_objects(&target, id).await?);
+        }
+    }
+
     let schema = diff_schemas(
         &source_tables_for_schema,
         &target_tables_for_schema,
         &source_schemas,
         &target_schemas,
+        &source_objs,
+        &target_objs,
     )?;
 
     let mut data_out = DataDiffResult::default();
