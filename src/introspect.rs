@@ -66,7 +66,10 @@ pub struct ColumnDef {
 pub struct TableSchema {
     pub id: TableId,
     pub columns: Vec<ColumnDef>,
+    /// 主键列名（按定义顺序）
     pub primary_key: Vec<String>,
+    /// `pg_constraint` 中的主键约束名（用于 DROP/ADD CONSTRAINT）
+    pub primary_key_constraint: Option<String>,
 }
 
 pub async fn list_user_base_tables(client: &Client) -> Result<Vec<TableId>> {
@@ -134,6 +137,23 @@ pub async fn fetch_table_schema(client: &Client, id: &TableId) -> Result<TableSc
         )
         .await?;
 
+    let pk_name_row = client
+        .query_opt(
+            "
+            SELECT c.conname::text
+            FROM pg_constraint c
+            JOIN pg_class r ON r.oid = c.conrelid
+            JOIN pg_namespace n ON n.oid = r.relnamespace
+            WHERE c.contype = 'p'
+              AND n.nspname = $1
+              AND r.relname = $2
+            LIMIT 1
+            ",
+            &[&id.schema, &id.name],
+        )
+        .await?;
+    let primary_key_constraint: Option<String> = pk_name_row.map(|r| r.get(0));
+
     let columns: Vec<ColumnDef> = rows
         .into_iter()
         .map(|r| ColumnDef {
@@ -150,5 +170,6 @@ pub async fn fetch_table_schema(client: &Client, id: &TableId) -> Result<TableSc
         id: id.clone(),
         columns,
         primary_key,
+        primary_key_constraint,
     })
 }

@@ -46,7 +46,7 @@ cargo run --release -- --config ./my-config.toml
 
 输出：
 
-- `incremental.ddl`：结构对齐（`CREATE TABLE`、列级 `ALTER`、注释掉的 `DROP` 提示等），并包含**索引**、**CHECK 约束**、**外键**（靠后集中输出）、**用户触发器**、**序列 OWNED BY** 等对象的增量语句
+- `incremental.ddl`：结构对齐（`CREATE TABLE`、列级 `ALTER`、注释掉的 `DROP` 提示等），**主键列不一致**时会生成 `DROP CONSTRAINT`（若能在目标库解析到主键约束名）及按源库定义的 `ADD CONSTRAINT … PRIMARY KEY`（尽量沿用源库约束名）；并包含**索引**、**CHECK 约束**、**外键**（靠后集中输出）、**用户触发器**、**序列 OWNED BY** 等对象的增量语句
 - `incremental.dml`：数据对齐（有主键：`INSERT`/`UPDATE`/`DELETE`；无主键：按 `ctid` + 行 `md5`  multiset 对齐，生成逐行 `DELETE` 与从源库取值字面量的 `INSERT`）
 - `summary.txt`：中文汇总（版本号、表结构变化描述、按表的增删改条数）
 

@@ -151,12 +151,8 @@ pub fn diff_schemas(
             }
         }
 
-        // 主键差异（简化：名称固定为表名_pkey 的常见情况）
         if s.primary_key != t.primary_key {
-            parts.push(format!(
-                "-- 主键定义不一致，源: {:?} 目标: {:?}，请手工处理约束后对齐",
-                s.primary_key, t.primary_key
-            ));
+            parts.extend(pk_realign_ddl(tid, s, t));
         }
 
         if !parts.is_empty() {
@@ -198,6 +194,47 @@ pub fn diff_schemas(
     Ok(out)
 }
 
+/// 主键列集合或顺序与源不一致时：先 DROP 目标上现有主键约束，再按源侧约束名（若有）添加主键。
+fn pk_realign_ddl(tid: &TableId, source: &TableSchema, target: &TableSchema) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !target.primary_key.is_empty() {
+        if let Some(ref name) = target.primary_key_constraint {
+            lines.push(format!(
+                "ALTER TABLE {} DROP CONSTRAINT IF EXISTS {};",
+                tid.qualified(),
+                quote_ident(name)
+            ));
+        } else {
+            lines.push(format!(
+                "-- 表 {} 目标端存在主键但未解析到约束名，请手工 DROP 主键后再执行后续 ADD",
+                tid.qualified()
+            ));
+        }
+    }
+    if !source.primary_key.is_empty() {
+        let cols: Vec<String> = source
+            .primary_key
+            .iter()
+            .map(|c| quote_ident(c.as_str()))
+            .collect();
+        if let Some(ref name) = source.primary_key_constraint {
+            lines.push(format!(
+                "ALTER TABLE {} ADD CONSTRAINT {} PRIMARY KEY ({});",
+                tid.qualified(),
+                quote_ident(name),
+                cols.join(", ")
+            ));
+        } else {
+            lines.push(format!(
+                "ALTER TABLE {} ADD PRIMARY KEY ({});",
+                tid.qualified(),
+                cols.join(", ")
+            ));
+        }
+    }
+    lines
+}
+
 fn build_create_table(s: &TableSchema) -> String {
     let mut lines = Vec::new();
     lines.push(format!("CREATE TABLE IF NOT EXISTS {} (", s.id.qualified()));
@@ -224,11 +261,20 @@ fn build_create_table(s: &TableSchema) -> String {
             .iter()
             .map(|c| quote_ident(c.as_str()))
             .collect();
-        lines.push(format!(
-            "ALTER TABLE {} ADD PRIMARY KEY ({});",
-            s.id.qualified(),
-            cols.join(", ")
-        ));
+        if let Some(ref name) = s.primary_key_constraint {
+            lines.push(format!(
+                "ALTER TABLE {} ADD CONSTRAINT {} PRIMARY KEY ({});",
+                s.id.qualified(),
+                quote_ident(name),
+                cols.join(", ")
+            ));
+        } else {
+            lines.push(format!(
+                "ALTER TABLE {} ADD PRIMARY KEY ({});",
+                s.id.qualified(),
+                cols.join(", ")
+            ));
+        }
     }
 
     lines.join("\n")
