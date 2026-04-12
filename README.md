@@ -50,6 +50,29 @@ cargo run --release -- --config ./my-config.toml
 - `incremental.dml`：数据对齐（有主键：`INSERT`/`UPDATE`/`DELETE`；无主键：按 `ctid` + 行 `md5`  multiset 对齐，生成逐行 `DELETE` 与从源库取值字面量的 `INSERT`）
 - `summary.txt`：中文汇总（版本号、表结构变化描述、按表的增删改条数）
 
+## 集成测试（Docker Compose + PostgreSQL 15）
+
+仓库提供 `docker-compose.e2e.yml` 启动**两个** `postgres:15-alpine`（源 `55432`，目标 `55433`），以及 `e2e/sql/` 下的场景脚本，覆盖：
+
+| 场景 | 说明 |
+|------|------|
+| 列增删改 | 目标缺列 `email`，源有 `NOT NULL DEFAULT` |
+| 主键表数据 | `parents`：更新、删除多余行、插入新行 |
+| 外键 + CHECK | `children`：增行、加 `CHECK` |
+| 索引 | 目标缺二级索引，源有 `CREATE INDEX` |
+| 无主键 multiset | `no_pk`：重复行 + 行数对齐（`DELETE`/`INSERT`） |
+| 触发器 | 目标缺 `BEFORE UPDATE` 触发器 |
+| serial / OWNED BY | `serial_t` 多一行 + 序列归属 |
+| 仅源存在的表 | `app.only_source`：`CREATE` + 全量 `INSERT` |
+
+```bash
+./scripts/e2e-docker.sh
+```
+
+依赖：本机 **Docker**、**psql**、**pg_dump**、已能 `cargo build --release`。脚本会在 `e2e/out` 生成对比结果，对目标执行 DDL/DML 后，用 **排序后的 `INSERT` 语句** 与源库做 diff 校验。
+
+单元测试：`cargo test`（`tests/emit_tests.rs` 等）。
+
 ## 说明与限制
 
 - 数据对比默认覆盖**源库中全部用户基表**；`--tables` 可限定表集合（`schema.table` 或默认 `public` 下的表名）。
