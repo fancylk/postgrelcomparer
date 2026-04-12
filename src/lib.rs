@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod config_file;
 pub mod conn;
 pub mod data_diff;
 pub mod emit;

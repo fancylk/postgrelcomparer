@@ -17,6 +17,16 @@ cargo build --release
 
 ## 用法
 
+### 配置文件（推荐）
+
+在项目目录放置 `postgrelcomparer.toml`，或使用 `--config /path/to/file.toml`。文件中可写 `source_url`、`target_url`、`output_dir`，以及可选的 `tables` 数组。参见仓库根目录的 `postgrelcomparer.toml.example`。
+
+**优先级**：配置文件提供默认值；**环境变量** `SOURCE_URL` / `TARGET_URL` / `OUTPUT_DIR` 与**命令行** `--source-url` 等可覆盖配置文件。同一键在命令行与环境变量同时出现时，以命令行为准。
+
+`output_dir` 若三处都未设置，默认为 `./out`。
+
+### 命令行
+
 ```bash
 export SOURCE_URL='postgres://user:pass@host:5432/srcdb'
 export TARGET_URL='postgres://user:pass@host:5432/dstdb'
@@ -26,6 +36,12 @@ cargo run --release -- \
   --target-url "$TARGET_URL" \
   --output-dir ./out \
   --tables public.t1,schema2.t2   # 可选；不传则对比源库中全部用户基表
+
+# 或仅使用配置文件（且当前目录有 postgrelcomparer.toml）
+cargo run --release
+
+# 或显式指定配置路径
+cargo run --release -- --config ./my-config.toml
 ```
 
 输出：

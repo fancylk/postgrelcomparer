@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{anyhow, Context, Result};
 use tokio::fs;
 
-use crate::cli::Args;
+use crate::cli::ResolvedArgs;
 use crate::conn::connect;
 use crate::data_diff::{append_full_table_copy, diff_table_data, DataDiffResult};
 use crate::introspect::{
@@ -13,7 +13,7 @@ use crate::relation_objects::{fetch_relation_objects, RelationObjects};
 use crate::schema_diff::diff_schemas;
 use crate::summary::build_summary;
 
-pub async fn run(args: Args) -> Result<()> {
+pub async fn run(args: ResolvedArgs) -> Result<()> {
     fs::create_dir_all(&args.output_dir)
         .await
         .with_context(|| format!("创建输出目录失败: {:?}", args.output_dir))?;
