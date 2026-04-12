@@ -1,2 +1,41 @@
 # postgrelcomparer
-# postgrelcomparer
+
+使用 Rust 编写的 PostgreSQL 数据库对比工具：在**源库与目标库的 `server_version_num` 一致**的前提下，对比用户基表的结构与数据，生成可在目标库审阅执行的增量 **DDL**、**DML**，以及中文 **summary.txt**。
+
+## 版本与兼容性
+
+- 设计上面向 **PostgreSQL 14+**（通过 `information_schema` / `pg_catalog` 元数据与标准 SQL 生成语句）。
+- 当前生态中较常见的大版本为 **16 / 17 / 18**（云厂商通常提供多版本可选；13 已在社区 EOL）。本仓库第一步里程碑：**若源与目标 `server_version_num` 不一致则直接报错退出**，避免跨主版本方言差异导致误生成。
+
+## 构建
+
+需要 **Rust 1.83+**（本仓库 `Cargo.lock` 固定了部分依赖版本，以避免新版 crate 使用 `edition2024` 导致旧版 Cargo 无法解析）。
+
+```bash
+cargo build --release
+```
+
+## 用法
+
+```bash
+export SOURCE_URL='postgres://user:pass@host:5432/srcdb'
+export TARGET_URL='postgres://user:pass@host:5432/dstdb'
+
+cargo run --release -- \
+  --source-url "$SOURCE_URL" \
+  --target-url "$TARGET_URL" \
+  --output-dir ./out \
+  --tables public.t1,schema2.t2   # 可选；不传则对比源库中全部用户基表
+```
+
+输出：
+
+- `incremental.ddl`：结构对齐（`CREATE TABLE`、列级 `ALTER`、注释掉的 `DROP` 提示等）
+- `incremental.dml`：数据对齐（有主键时生成 `INSERT`/`UPDATE`/`DELETE`；无主键时仅输出 multiset 估算说明）
+- `summary.txt`：中文汇总（版本号、表结构变化描述、按表的增删改条数）
+
+## 说明与限制
+
+- 数据对比默认覆盖**源库中全部用户基表**；`--tables` 可限定表集合（`schema.table` 或默认 `public` 下的表名）。
+- 无主键表无法安全生成逐行 DML，工具会按行内容哈希给出**插入/删除数量估算**，不生成逐行语句。
+- 跨类型 `ALTER ... TYPE ... USING` 等复杂场景可能需要人工复核。
