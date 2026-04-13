@@ -235,6 +235,7 @@ pub fn ddl_for_new_table_from_source(
     src: &RelationObjects,
     fk_ddls: &mut Vec<String>,
     deferred_trigger_ddls: &mut Vec<String>,
+    idempotent: bool,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     lines.push(format!(
@@ -243,13 +244,30 @@ pub fn ddl_for_new_table_from_source(
     ));
 
     for (_, def) in &src.indexes {
-        lines.push(format!("{};", create_index_if_not_exists_stmt(def)));
+        if idempotent {
+            lines.push(format!("{};", create_index_if_not_exists_stmt(def)));
+        } else {
+            lines.push(format!("{def};"));
+        }
     }
     for (name, def) in &src.checks {
-        lines.push(add_constraint_if_not_exists_stmt(tid, name, def));
+        if idempotent {
+            lines.push(add_constraint_if_not_exists_stmt(tid, name, def));
+        } else {
+            lines.push(format!(
+                "ALTER TABLE {} ADD CONSTRAINT {} {};",
+                tid.qualified(),
+                quote_ident(name),
+                def
+            ));
+        }
     }
     for (name, def) in &src.triggers {
-        deferred_trigger_ddls.push(add_trigger_if_not_exists_stmt(tid, name, def));
+        if idempotent {
+            deferred_trigger_ddls.push(add_trigger_if_not_exists_stmt(tid, name, def));
+        } else {
+            deferred_trigger_ddls.push(format!("{def};"));
+        }
     }
     for s in &src.sequence_owned_by {
         lines.push(s.clone());
@@ -268,7 +286,16 @@ pub fn ddl_for_new_table_from_source(
         }
     }
     for (name, def) in &src.foreign_keys {
-        fk_ddls.push(add_constraint_if_not_exists_stmt(tid, name, def));
+        if idempotent {
+            fk_ddls.push(add_constraint_if_not_exists_stmt(tid, name, def));
+        } else {
+            fk_ddls.push(format!(
+                "ALTER TABLE {} ADD CONSTRAINT {} {};",
+                tid.qualified(),
+                quote_ident(name),
+                def
+            ));
+        }
     }
     lines
 }
@@ -280,6 +307,7 @@ pub fn diff_relation_objects_for_shared_table(
     tgt: &RelationObjects,
     fk_ddls: &mut Vec<String>,
     deferred_trigger_ddls: &mut Vec<String>,
+    idempotent: bool,
 ) -> Vec<String> {
     let mut lines = Vec::new();
 
@@ -291,14 +319,24 @@ pub fn diff_relation_objects_for_shared_table(
         .collect();
     for (name, def) in &src.indexes {
         match tgt_idx.get(name) {
-            None => lines.push(format!("{};", create_index_if_not_exists_stmt(def))),
+            None => {
+                if idempotent {
+                    lines.push(format!("{};", create_index_if_not_exists_stmt(def)));
+                } else {
+                    lines.push(format!("{def};"));
+                }
+            }
             Some(tdef) if normalize_sql(tdef) != normalize_sql(def) => {
                 lines.push(format!(
                     "DROP INDEX IF EXISTS {}.{};",
                     quote_ident(&tid.schema),
                     quote_ident(name)
                 ));
-                lines.push(format!("{};", create_index_if_not_exists_stmt(def)));
+                if idempotent {
+                    lines.push(format!("{};", create_index_if_not_exists_stmt(def)));
+                } else {
+                    lines.push(format!("{def};"));
+                }
             }
             _ => {}
         }
@@ -321,14 +359,34 @@ pub fn diff_relation_objects_for_shared_table(
         .collect();
     for (name, def) in &src.checks {
         match tgt_chk.get(name) {
-            None => lines.push(add_constraint_if_not_exists_stmt(tid, name, def)),
+            None => {
+                if idempotent {
+                    lines.push(add_constraint_if_not_exists_stmt(tid, name, def));
+                } else {
+                    lines.push(format!(
+                        "ALTER TABLE {} ADD CONSTRAINT {} {};",
+                        tid.qualified(),
+                        quote_ident(name),
+                        def
+                    ));
+                }
+            }
             Some(tdef) if normalize_sql(tdef) != normalize_sql(def) => {
                 lines.push(format!(
                     "ALTER TABLE {} DROP CONSTRAINT IF EXISTS {};",
                     tid.qualified(),
                     quote_ident(name)
                 ));
-                lines.push(add_constraint_if_not_exists_stmt(tid, name, def));
+                if idempotent {
+                    lines.push(add_constraint_if_not_exists_stmt(tid, name, def));
+                } else {
+                    lines.push(format!(
+                        "ALTER TABLE {} ADD CONSTRAINT {} {};",
+                        tid.qualified(),
+                        quote_ident(name),
+                        def
+                    ));
+                }
             }
             _ => {}
         }
@@ -375,7 +433,16 @@ pub fn diff_relation_objects_for_shared_table(
             Some(tdef) => normalize_sql(tdef) != normalize_sql(def),
         };
         if need_add {
-            fk_ddls.push(add_constraint_if_not_exists_stmt(tid, name, def));
+            if idempotent {
+                fk_ddls.push(add_constraint_if_not_exists_stmt(tid, name, def));
+            } else {
+                fk_ddls.push(format!(
+                    "ALTER TABLE {} ADD CONSTRAINT {} {};",
+                    tid.qualified(),
+                    quote_ident(name),
+                    def
+                ));
+            }
         }
     }
 
@@ -387,14 +454,24 @@ pub fn diff_relation_objects_for_shared_table(
         .collect();
     for (name, def) in &src.triggers {
         match tgt_tr.get(name) {
-            None => deferred_trigger_ddls.push(add_trigger_if_not_exists_stmt(tid, name, def)),
+            None => {
+                if idempotent {
+                    deferred_trigger_ddls.push(add_trigger_if_not_exists_stmt(tid, name, def));
+                } else {
+                    deferred_trigger_ddls.push(format!("{def};"));
+                }
+            }
             Some(tdef) if normalize_sql(tdef) != normalize_sql(def) => {
                 lines.push(format!(
                     "DROP TRIGGER IF EXISTS {} ON {};",
                     quote_ident(name),
                     tid.qualified()
                 ));
-                deferred_trigger_ddls.push(add_trigger_if_not_exists_stmt(tid, name, def));
+                if idempotent {
+                    deferred_trigger_ddls.push(add_trigger_if_not_exists_stmt(tid, name, def));
+                } else {
+                    deferred_trigger_ddls.push(format!("{def};"));
+                }
             }
             _ => {}
         }
@@ -511,7 +588,8 @@ mod tests {
         };
         let mut fk = Vec::new();
         let mut trg = Vec::new();
-        let lines = diff_relation_objects_for_shared_table(&tid(), &src, &tgt, &mut fk, &mut trg);
+        let lines =
+            diff_relation_objects_for_shared_table(&tid(), &src, &tgt, &mut fk, &mut trg, true);
         assert!(lines.iter().any(|l| l.contains("COMMENT ON TABLE \"public\".\"demo\" IS 'new comment';")));
         assert!(lines.iter().any(|l| l.contains("COMMENT ON COLUMN \"public\".\"demo\".\"c1\" IS 'cc';")));
     }

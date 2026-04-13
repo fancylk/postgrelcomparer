@@ -133,6 +133,24 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
         .output_prefix
         .or_else(|| file.as_ref().and_then(|f| f.output_prefix.clone()))
         .unwrap_or_else(|| "incremental".to_string());
+    let migration_naming = if args.migration_naming {
+        true
+    } else {
+        file.as_ref()
+            .and_then(|f| f.migration_naming)
+            .unwrap_or(false)
+    };
+    let migration_root_dir = args
+        .migration_root_dir
+        .or_else(|| file.as_ref().and_then(|f| f.migration_root_dir.clone()));
+    let migration_suffix = args
+        .migration_suffix
+        .or_else(|| file.as_ref().and_then(|f| f.migration_suffix.clone()))
+        .unwrap_or_else(|| "__upgradesql.sql".to_string());
+    let idempotent = args
+        .idempotent
+        .or_else(|| file.as_ref().and_then(|f| f.idempotent))
+        .unwrap_or(true);
 
     Ok(ResolvedArgs {
         source_url,
@@ -143,6 +161,10 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
         compare_content,
         sql_output_mode,
         output_prefix,
+        migration_naming,
+        migration_root_dir,
+        migration_suffix,
+        idempotent,
     })
 }
 

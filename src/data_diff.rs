@@ -25,6 +25,7 @@ pub async fn diff_table_data(
     schema: &TableSchema,
     target_schema: &TableSchema,
     assume_post_schema_alignment: bool,
+    idempotent: bool,
 ) -> Result<DataDiffResult> {
     let mut out = DataDiffResult::default();
     let tid = &schema.id;
@@ -41,8 +42,17 @@ pub async fn diff_table_data(
     };
 
     if schema.primary_key.is_empty() {
-        multiset_diff_no_pk(source, target, tid, schema, &compare_cols, &write_cols, &mut out)
-            .await?;
+        multiset_diff_no_pk(
+            source,
+            target,
+            tid,
+            schema,
+            &compare_cols,
+            &write_cols,
+            idempotent,
+            &mut out,
+        )
+        .await?;
         return Ok(out);
     }
 
@@ -53,6 +63,7 @@ pub async fn diff_table_data(
         schema,
         &compare_cols,
         &write_cols,
+        idempotent,
         &mut out,
     )
     .await?;
@@ -63,6 +74,7 @@ pub async fn diff_table_data(
 pub async fn append_full_table_copy(
     source: &Client,
     schema: &TableSchema,
+    idempotent: bool,
     out: &mut DataDiffResult,
 ) -> Result<()> {
     let tid = &schema.id;
@@ -89,11 +101,21 @@ pub async fn append_full_table_copy(
             let key = vals.join("\x1f");
             let desired = seen_no_pk_row_counts.get(&key).copied().unwrap_or(0) + 1;
             seen_no_pk_row_counts.insert(key, desired);
-            out.dml
-                .push(build_guarded_insert_for_no_pk(tid, &cols, &vals, desired));
+            if idempotent {
+                out.dml
+                    .push(build_guarded_insert_for_no_pk(tid, &cols, &vals, desired));
+            } else {
+                out.dml
+                    .push(format!("{};", build_insert_from_literals(tid, &cols, &vals)));
+            }
         } else {
-            out.dml
-                .push(build_upsert_from_literals(tid, &cols, &vals, &schema.primary_key));
+            if idempotent {
+                out.dml
+                    .push(build_upsert_from_literals(tid, &cols, &vals, &schema.primary_key));
+            } else {
+                out.dml
+                    .push(format!("{};", build_insert_from_literals(tid, &cols, &vals)));
+            }
         }
         ch.inserts += 1;
     }
@@ -264,6 +286,7 @@ async fn multiset_diff_no_pk(
     schema: &TableSchema,
     compare_cols: &[String],
     write_cols: &[String],
+    idempotent: bool,
     out: &mut DataDiffResult,
 ) -> Result<()> {
     let hsql = row_hash_sql(compare_cols, tid);
@@ -357,13 +380,18 @@ async fn multiset_diff_no_pk(
         sorted.sort();
         for (idx, ctid) in sorted.iter().take(excess).enumerate() {
             if let Some(vals) = src_literals_by_ctid.get(ctid) {
-                let desired_count = tc + (idx as i64) + 1;
-                out.dml.push(build_guarded_insert_for_no_pk(
-                    tid,
-                    write_cols,
-                    vals,
-                    desired_count,
-                ));
+                if idempotent {
+                    let desired_count = tc + (idx as i64) + 1;
+                    out.dml.push(build_guarded_insert_for_no_pk(
+                        tid,
+                        write_cols,
+                        vals,
+                        desired_count,
+                    ));
+                } else {
+                    out.dml
+                        .push(format!("{};", build_insert_from_literals(tid, write_cols, vals)));
+                }
             }
         }
     }
@@ -389,6 +417,7 @@ async fn pk_diff(
     schema: &TableSchema,
     compare_cols: &[String],
     write_cols: &[String],
+    idempotent: bool,
     out: &mut DataDiffResult,
 ) -> Result<()> {
     let pk = &schema.primary_key;
@@ -452,12 +481,19 @@ async fn pk_diff(
         match tgt.remove(&key) {
             None => {
                 ch.inserts += 1;
-                out.dml.push(build_upsert_from_literals(
-                    tid,
-                    write_cols,
-                    &vals,
-                    &schema.primary_key,
-                ));
+                if idempotent {
+                    out.dml.push(build_upsert_from_literals(
+                        tid,
+                        write_cols,
+                        &vals,
+                        &schema.primary_key,
+                    ));
+                } else {
+                    out.dml.push(format!(
+                        "{};",
+                        build_insert_from_literals(tid, write_cols, &vals)
+                    ));
+                }
             }
             Some(th) => {
                 let needs_extra_cols_update = force_update_for_extra_cols

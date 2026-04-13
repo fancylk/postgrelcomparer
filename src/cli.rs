@@ -71,6 +71,22 @@ pub struct Args {
     /// SQL 输出文件前缀（后缀固定 .sql）
     #[arg(long)]
     pub output_prefix: Option<String>,
+
+    /// 启用迁移目录命名机制（按根目录中最新版本文件所在目录与版本号生成新文件名）
+    #[arg(long)]
+    pub migration_naming: bool,
+
+    /// 迁移目录根路径（启用 --migration-naming 时生效；省略则使用 output_dir）
+    #[arg(long)]
+    pub migration_root_dir: Option<PathBuf>,
+
+    /// 迁移文件后缀（启用 --migration-naming 时生效），默认 __upgradesql.sql
+    #[arg(long)]
+    pub migration_suffix: Option<String>,
+
+    /// 是否生成幂等 SQL（默认 true）
+    #[arg(long)]
+    pub idempotent: Option<bool>,
 }
 
 /// 合并 CLI / 环境变量与配置文件后的最终参数。
@@ -84,4 +100,8 @@ pub struct ResolvedArgs {
     pub compare_content: CompareContent,
     pub sql_output_mode: SqlOutputMode,
     pub output_prefix: String,
+    pub migration_naming: bool,
+    pub migration_root_dir: Option<PathBuf>,
+    pub migration_suffix: String,
+    pub idempotent: bool,
 }

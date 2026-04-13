@@ -26,6 +26,7 @@ pub fn diff_schemas(
     target_schemas: &BTreeMap<TableId, TableSchema>,
     source_objs: &BTreeMap<TableId, RelationObjects>,
     target_objs: &BTreeMap<TableId, RelationObjects>,
+    idempotent: bool,
 ) -> Result<SchemaDiff> {
     let mut out = SchemaDiff::default();
     let mut fk_ddls: Vec<String> = Vec::new();
@@ -50,10 +51,16 @@ pub fn diff_schemas(
         let s = source_schemas
             .get(tid)
             .ok_or_else(|| anyhow::anyhow!("缺少源表结构: {}", tid.qualified()))?;
-        out.ddl.push(build_create_table(s));
+        out.ddl.push(build_create_table(s, idempotent));
         let obj = source_objs.get(tid).cloned().unwrap_or_default();
         let extra =
-            ddl_for_new_table_from_source(tid, &obj, &mut fk_ddls, &mut deferred_trigger_ddls);
+            ddl_for_new_table_from_source(
+                tid,
+                &obj,
+                &mut fk_ddls,
+                &mut deferred_trigger_ddls,
+                idempotent,
+            );
         if !extra.is_empty() {
             out.ddl.push(extra.join("\n"));
         }
@@ -90,11 +97,19 @@ pub fn diff_schemas(
         for (name, sc) in &sm {
             if !tm.contains_key(name) {
                 let mut col = format!(
-                    "ALTER TABLE {} ADD COLUMN IF NOT EXISTS {} {}",
+                    "ALTER TABLE {} ADD COLUMN {} {}",
                     tid.qualified(),
                     quote_ident(name),
                     sc.type_sql
                 );
+                if idempotent {
+                    col = format!(
+                        "ALTER TABLE {} ADD COLUMN IF NOT EXISTS {} {}",
+                        tid.qualified(),
+                        quote_ident(name),
+                        sc.type_sql
+                    );
+                }
                 if sc.not_null {
                     if let Some(def) = &sc.default_expr {
                         col.push_str(&format!(" DEFAULT {}", def));
@@ -179,6 +194,7 @@ pub fn diff_schemas(
             &t_obj,
             &mut fk_ddls,
             &mut deferred_trigger_ddls,
+            idempotent,
         );
         if !rel_ddl.is_empty() {
             out.ddl.push(format!(
@@ -245,9 +261,13 @@ fn pk_realign_ddl(tid: &TableId, source: &TableSchema, target: &TableSchema) -> 
     lines
 }
 
-fn build_create_table(s: &TableSchema) -> String {
+fn build_create_table(s: &TableSchema, idempotent: bool) -> String {
     let mut lines = Vec::new();
-    lines.push(format!("CREATE TABLE IF NOT EXISTS {} (", s.id.qualified()));
+    if idempotent {
+        lines.push(format!("CREATE TABLE IF NOT EXISTS {} (", s.id.qualified()));
+    } else {
+        lines.push(format!("CREATE TABLE {} (", s.id.qualified()));
+    }
     let mut col_defs: Vec<String> = s
         .columns
         .iter()

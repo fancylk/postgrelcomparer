@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use tokio::fs;
@@ -28,6 +29,94 @@ fn filter_lines(title: &str, f: &crate::table_filter::TableFilter) -> Vec<String
         v.push(format!("  {}：排除 {}", title, names.join(", ")));
     }
     v
+}
+
+fn parse_version_4(s: &str) -> Option<[u32; 4]> {
+    let parts: Vec<&str> = s.split('.').collect();
+    match parts.len() {
+        3 => Some([
+            parts[0].parse().ok()?,
+            parts[1].parse().ok()?,
+            parts[2].parse().ok()?,
+            0,
+        ]),
+        4 => Some([
+            parts[0].parse().ok()?,
+            parts[1].parse().ok()?,
+            parts[2].parse().ok()?,
+            parts[3].parse().ok()?,
+        ]),
+        _ => None,
+    }
+}
+
+fn parse_version_from_file_name(name: &str) -> Option<[u32; 4]> {
+    if !name.starts_with('V') {
+        return None;
+    }
+    let body = &name[1..];
+    let (v, rest) = body.split_once("__")?;
+    if !rest.ends_with(".sql") {
+        return None;
+    }
+    parse_version_4(v)
+}
+
+fn cmp_version(a: &[u32; 4], b: &[u32; 4]) -> std::cmp::Ordering {
+    a.cmp(b)
+}
+
+fn walk_latest_sql_file(
+    dir: &Path,
+    best: &mut Option<(PathBuf, [u32; 4])>,
+) -> Result<()> {
+    for ent in std::fs::read_dir(dir).with_context(|| format!("读取目录失败: {:?}", dir))? {
+        let ent = ent?;
+        let p = ent.path();
+        let ft = ent.file_type()?;
+        if ft.is_dir() {
+            walk_latest_sql_file(&p, best)?;
+            continue;
+        }
+        if !ft.is_file() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|x| x.to_str()) else {
+            continue;
+        };
+        let Some(v) = parse_version_from_file_name(name) else {
+            continue;
+        };
+        match best {
+            None => *best = Some((p.clone(), v)),
+            Some((_, bv)) if cmp_version(&v, bv).is_gt() => *best = Some((p.clone(), v)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn resolve_migration_named_path(root: &Path, suffix: &str) -> Result<PathBuf> {
+    if suffix.is_empty() {
+        return Err(anyhow!("migration_suffix 不能为空"));
+    }
+    let mut best: Option<(PathBuf, [u32; 4])> = None;
+    walk_latest_sql_file(root, &mut best)?;
+    let (latest_path, latest_v) = best.ok_or_else(|| {
+        anyhow!(
+            "在迁移根目录 {:?} 下未发现符合 Vx.y.z[.w]__*.sql 的历史文件",
+            root
+        )
+    })?;
+    let next_v = [latest_v[0], latest_v[1], latest_v[2], latest_v[3] + 1];
+    let file_name = format!(
+        "V{}.{}.{}.{}{}",
+        next_v[0], next_v[1], next_v[2], next_v[3], suffix
+    );
+    let parent = latest_path
+        .parent()
+        .ok_or_else(|| anyhow!("无法确定最新文件所在目录: {:?}", latest_path))?;
+    Ok(parent.join(file_name))
 }
 
 pub async fn run(args: ResolvedArgs) -> Result<()> {
@@ -113,6 +202,7 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
             &target_schemas,
             &source_objs,
             &target_objs,
+            args.idempotent,
         )?
     } else {
         crate::schema_diff::SchemaDiff::default()
@@ -125,15 +215,22 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
             .get(id)
             .ok_or_else(|| anyhow!("内部错误：缺少源表结构 {}", id.qualified()))?;
         if !target_ids.contains(id) {
-            append_full_table_copy(&source, s, &mut data_out).await?;
+            append_full_table_copy(&source, s, args.idempotent, &mut data_out).await?;
             continue;
         }
         let t = target_schemas
             .get(id)
             .ok_or_else(|| anyhow!("内部错误：缺少目标表结构 {}", id.qualified()))?;
         let assume_post_schema_alignment = schema_set.contains(id);
-        let mut part =
-            diff_table_data(&source, &target, s, t, assume_post_schema_alignment).await?;
+        let mut part = diff_table_data(
+            &source,
+            &target,
+            s,
+            t,
+            assume_post_schema_alignment,
+            args.idempotent,
+        )
+        .await?;
         data_out.dml.append(&mut part.dml);
         for (k, v) in part.per_table {
             data_out.per_table.insert(k, v);
@@ -157,6 +254,28 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
         }
     ));
     extra_summary.push(format!("SQL 输出前缀: {}", args.output_prefix));
+    extra_summary.push(format!(
+        "迁移命名机制: {}",
+        if args.migration_naming {
+            "启用"
+        } else {
+            "关闭"
+        }
+    ));
+    if args.migration_naming {
+        extra_summary.push(format!(
+            "迁移根目录: {}",
+            args.migration_root_dir
+                .clone()
+                .unwrap_or_else(|| args.output_dir.clone())
+                .display()
+        ));
+        extra_summary.push(format!("迁移文件后缀: {}", args.migration_suffix));
+    }
+    extra_summary.push(format!(
+        "幂等 SQL: {}",
+        if args.idempotent { "启用" } else { "关闭" }
+    ));
     extra_summary.push("结构对比表筛选:".to_string());
     extra_summary.extend(filter_lines("结构", &args.schema_filter));
     extra_summary.push("数据对比表筛选:".to_string());
@@ -197,7 +316,32 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
     let sum_path = args.output_dir.join("summary.txt");
     let mut sql_output_paths = Vec::new();
 
-    match args.compare_content {
+    if args.migration_naming
+        && matches!(args.compare_content, CompareContent::Both)
+        && matches!(args.sql_output_mode, SqlOutputMode::Split)
+    {
+        return Err(anyhow!(
+            "启用 migration_naming 时不支持 both+split（会产生两个 SQL 文件）。请改用 --sql-output-mode merged，或选择仅结构/仅数据模式。"
+        ));
+    }
+
+    if args.migration_naming {
+        let root = args
+            .migration_root_dir
+            .clone()
+            .unwrap_or_else(|| args.output_dir.clone());
+        let out_path = resolve_migration_named_path(&root, &args.migration_suffix)?;
+        let content = match args.compare_content {
+            CompareContent::Schema => ddl_sql,
+            CompareContent::Data => dml_sql,
+            CompareContent::Both => format!("{ddl_sql}\n\n{dml_sql}\n"),
+        };
+        fs::write(&out_path, content)
+            .await
+            .with_context(|| format!("写入 {:?}", out_path))?;
+        sql_output_paths.push(out_path);
+    } else {
+        match args.compare_content {
         CompareContent::Schema => {
             let path = args.output_dir.join(format!("{}.sql", args.output_prefix));
             fs::write(&path, ddl_sql)
@@ -235,7 +379,8 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
                 sql_output_paths.push(merged);
             }
         },
-    };
+        };
+    }
 
     fs::write(&sum_path, &summary)
         .await
@@ -248,4 +393,22 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
     println!("- {:?}", sum_path);
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_version_name_supports_three_or_four_segments() {
+        assert_eq!(
+            parse_version_from_file_name("V3.0.3__upgradesql.sql"),
+            Some([3, 0, 3, 0])
+        );
+        assert_eq!(
+            parse_version_from_file_name("V3.0.3.1__upgradesql.sql"),
+            Some([3, 0, 3, 1])
+        );
+        assert_eq!(parse_version_from_file_name("bad.sql"), None);
+    }
 }

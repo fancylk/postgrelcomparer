@@ -28,6 +28,10 @@ pub struct FileConfig {
     pub compare_content: Option<crate::cli::CompareContent>,
     pub sql_output_mode: Option<crate::cli::SqlOutputMode>,
     pub output_prefix: Option<String>,
+    pub migration_naming: Option<bool>,
+    pub migration_root_dir: Option<std::path::PathBuf>,
+    pub migration_suffix: Option<String>,
+    pub idempotent: Option<bool>,
 }
 
 pub fn load_file_config(path: &Path) -> Result<FileConfig> {
