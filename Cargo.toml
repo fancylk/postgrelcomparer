@@ -1,0 +1,19 @@
+[package]
+name = "postgrelcomparer"
+version = "0.1.0"
+edition = "2021"
+description = "Compare two PostgreSQL databases and emit incremental DDL/DML plus a Chinese summary"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/example/postgrelcomparer"
+
+[dependencies]
+# 固定版本以兼容本环境 Rust 1.83 / Cargo 1.83（避免上游 crate 启用 edition2024 导致无法解析）
+anyhow = "=1.0.91"
+clap = { version = "=4.4.18", features = ["derive", "env"] }
+getrandom = "=0.2.15"
+postgres-protocol = "=0.6.10"
+postgres-types = "=0.2.12"
+serde = { version = "=1.0.210", features = ["derive"] }
+tokio = { version = "=1.38.1", features = ["macros", "rt-multi-thread", "fs"] }
+tokio-postgres = "=0.7.10"
+toml = "=0.5.11"

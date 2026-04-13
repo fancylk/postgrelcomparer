@@ -1,0 +1,9 @@
+# 复制为 postgrelcomparer.toml 或通过 --config 指定路径。
+# CLI 与环境变量中的同名项会覆盖此处配置。
+
+source_url = "postgres://user:pass@localhost:5432/source_db"
+target_url = "postgres://user:pass@localhost:5432/target_db"
+output_dir = "./out"
+
+# 可选：仅对比列出的表（与命令行 --tables 一致）
+# tables = ["public.orders", "billing.invoices"]
