@@ -84,6 +84,18 @@ cargo run --release -- --config ./my-config.toml
 ./scripts/e2e-docker.sh
 ```
 
+**表名筛选端到端**（`--schema-tables` / `--schema-exclude-tables` / `--data-tables` / `--data-exclude-tables`）：
+
+```bash
+./scripts/e2e-table-filters.sh
+```
+
+输出目录默认为 `e2e/out-filters`。Rust 包装（默认 `#[ignore]`，需 Docker）：
+
+```bash
+cargo test --test e2e_table_filters -- --ignored --nocapture
+```
+
 依赖：本机 **Docker**、**psql**、**pg_dump**、已能 `cargo build --release`。脚本会在 `e2e/out` 生成对比结果，对目标执行 DDL/DML 后，用 **排序后的 `INSERT` 语句** 与源库做 diff 校验。
 
 单元测试：`cargo test`（`tests/emit_tests.rs` 等）。
