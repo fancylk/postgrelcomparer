@@ -13,6 +13,23 @@ use crate::relation_objects::{fetch_relation_objects, RelationObjects};
 use crate::schema_diff::diff_schemas;
 use crate::summary::build_summary;
 
+fn filter_lines(title: &str, f: &crate::table_filter::TableFilter) -> Vec<String> {
+    let mut v = Vec::new();
+    match &f.include {
+        None => v.push(format!("  {}：范围=全部用户基表", title)),
+        Some(s) if s.is_empty() => v.push(format!("  {}：范围=（空，不对比）", title)),
+        Some(s) => {
+            let names: Vec<_> = s.iter().map(|t| t.qualified()).collect();
+            v.push(format!("  {}：仅包含 {}", title, names.join(", ")));
+        }
+    }
+    if !f.exclude.is_empty() {
+        let names: Vec<_> = f.exclude.iter().map(|t| t.qualified()).collect();
+        v.push(format!("  {}：排除 {}", title, names.join(", ")));
+    }
+    v
+}
+
 pub async fn run(args: ResolvedArgs) -> Result<()> {
     fs::create_dir_all(&args.output_dir)
         .await
@@ -35,25 +52,19 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
     let source_ids: BTreeSet<TableId> = list_user_base_tables(&source).await?.into_iter().collect();
     let target_ids: BTreeSet<TableId> = list_user_base_tables(&target).await?.into_iter().collect();
 
-    let compare_set: BTreeSet<TableId> = if let Some(specs) = &args.tables {
-        let mut set = BTreeSet::new();
-        for sp in specs {
-            let id = TableId::parse(sp, "public")?;
-            if !source_ids.contains(&id) {
-                return Err(anyhow!(
-                    "指定的表在源库中不存在或不是用户基表: {}",
-                    id.qualified()
-                ));
-            }
-            set.insert(id);
-        }
-        set
-    } else {
-        source_ids.clone()
-    };
+    let schema_set = args.schema_filter.apply(&source_ids)?;
+    let data_set = args.data_filter.apply(&source_ids)?;
 
-    let source_tables_for_schema = compare_set.clone();
-    let target_tables_for_schema: BTreeSet<TableId> = compare_set
+    if schema_set.is_empty() && data_set.is_empty() {
+        return Err(anyhow!(
+            "结构对比与数据对比的表集合均为空，请检查 include / exclude / --tables 配置"
+        ));
+    }
+
+    let load_ids: BTreeSet<TableId> = schema_set.union(&data_set).cloned().collect();
+
+    let source_tables_for_schema = schema_set.clone();
+    let target_tables_for_schema: BTreeSet<TableId> = schema_set
         .iter()
         .filter(|id| target_ids.contains(*id))
         .cloned()
@@ -62,7 +73,7 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
     let mut source_schemas: BTreeMap<TableId, TableSchema> = BTreeMap::new();
     let mut target_schemas: BTreeMap<TableId, TableSchema> = BTreeMap::new();
 
-    for id in &compare_set {
+    for id in &load_ids {
         source_schemas.insert(id.clone(), fetch_table_schema(&source, id).await?);
         if target_ids.contains(id) {
             target_schemas.insert(id.clone(), fetch_table_schema(&target, id).await?);
@@ -71,7 +82,7 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
 
     let mut source_objs: BTreeMap<TableId, RelationObjects> = BTreeMap::new();
     let mut target_objs: BTreeMap<TableId, RelationObjects> = BTreeMap::new();
-    for id in &compare_set {
+    for id in &schema_set {
         source_objs.insert(id.clone(), fetch_relation_objects(&source, id).await?);
         if target_ids.contains(id) {
             target_objs.insert(id.clone(), fetch_relation_objects(&target, id).await?);
@@ -89,13 +100,17 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
 
     let mut data_out = DataDiffResult::default();
 
-    for id in &compare_set {
-        let s = source_schemas.get(id).unwrap();
+    for id in &data_set {
+        let s = source_schemas
+            .get(id)
+            .ok_or_else(|| anyhow!("内部错误：缺少源表结构 {}", id.qualified()))?;
         if !target_ids.contains(id) {
             append_full_table_copy(&source, s, &mut data_out).await?;
             continue;
         }
-        let t = target_schemas.get(id).unwrap();
+        let t = target_schemas
+            .get(id)
+            .ok_or_else(|| anyhow!("内部错误：缺少目标表结构 {}", id.qualified()))?;
         let mut part = diff_table_data(&source, &target, s, t).await?;
         data_out.dml.append(&mut part.dml);
         for (k, v) in part.per_table {
@@ -103,11 +118,18 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
         }
     }
 
+    let mut extra_summary: Vec<String> = Vec::new();
+    extra_summary.push("结构对比表筛选:".to_string());
+    extra_summary.extend(filter_lines("结构", &args.schema_filter));
+    extra_summary.push("数据对比表筛选:".to_string());
+    extra_summary.extend(filter_lines("数据", &args.data_filter));
+
     let summary = build_summary(
         &src_info,
         &tgt_info,
         &schema.table_descriptions,
         &data_out.per_table,
+        &extra_summary,
     );
 
     let ddl_path = args.output_dir.join("incremental.ddl");

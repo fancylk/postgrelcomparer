@@ -5,6 +5,53 @@ use clap::Parser;
 use postgrelcomparer::cli::{Args, ResolvedArgs};
 use postgrelcomparer::config_file::load_file_config;
 use postgrelcomparer::run::run;
+use postgrelcomparer::table_filter::{parse_table_specs, TableFilter};
+
+fn merge_specs_to_filter(
+    cli_include: Option<Vec<String>>,
+    cli_exclude: Option<Vec<String>>,
+    file_include: Option<Vec<String>>,
+    file_exclude: Option<Vec<String>>,
+    legacy_tables: Option<Vec<String>>,
+    file_legacy_tables: Option<Vec<String>>,
+) -> Result<TableFilter> {
+    // 若配置文件已为该维度指定 include，则不再把顶层 `tables` 当作该维度的 include
+    let legacy_for_include = if file_include.is_some() {
+        None
+    } else {
+        legacy_tables
+    };
+    let file_legacy_for_include = if file_include.is_some() {
+        None
+    } else {
+        file_legacy_tables
+    };
+
+    let include_specs = cli_include
+        .or(file_include)
+        .or(legacy_for_include)
+        .or(file_legacy_for_include);
+
+    let include = if let Some(v) = include_specs {
+        if v.is_empty() {
+            None
+        } else {
+            Some(parse_table_specs(&v, "public")?)
+        }
+    } else {
+        None
+    };
+
+    let mut exclude = parse_table_specs(&[], "public")?;
+    if let Some(v) = file_exclude {
+        exclude.extend(parse_table_specs(&v, "public")?);
+    }
+    if let Some(v) = cli_exclude {
+        exclude.extend(parse_table_specs(&v, "public")?);
+    }
+
+    Ok(TableFilter { include, exclude })
+}
 
 fn resolve_args(args: Args) -> Result<ResolvedArgs> {
     let config_path = args.config.clone().or_else(|| {
@@ -45,15 +92,41 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
         .or_else(|| file.as_ref().and_then(|f| f.output_dir.clone()))
         .unwrap_or_else(|| Path::new("./out").to_path_buf());
 
-    let tables = args
-        .tables
-        .or_else(|| file.as_ref().and_then(|f| f.tables.clone()));
+    let legacy = args.tables.clone();
+    let file_tables = file.as_ref().and_then(|f| f.tables.clone());
+
+    let schema_filter = merge_specs_to_filter(
+        args.schema_tables.clone(),
+        args.schema_exclude_tables.clone(),
+        file.as_ref()
+            .and_then(|f| f.schema.as_ref())
+            .and_then(|s| s.include.clone()),
+        file.as_ref()
+            .and_then(|f| f.schema.as_ref())
+            .and_then(|s| s.exclude.clone()),
+        legacy.clone(),
+        file_tables.clone(),
+    )?;
+
+    let data_filter = merge_specs_to_filter(
+        args.data_tables.clone(),
+        args.data_exclude_tables.clone(),
+        file.as_ref()
+            .and_then(|f| f.data.as_ref())
+            .and_then(|d| d.include.clone()),
+        file.as_ref()
+            .and_then(|f| f.data.as_ref())
+            .and_then(|d| d.exclude.clone()),
+        legacy,
+        file_tables,
+    )?;
 
     Ok(ResolvedArgs {
         source_url,
         target_url,
         output_dir,
-        tables,
+        schema_filter,
+        data_filter,
     })
 }
 

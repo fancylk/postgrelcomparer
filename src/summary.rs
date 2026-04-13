@@ -8,6 +8,7 @@ pub fn build_summary(
     target: &ServerInfo,
     schema_lines: &[String],
     data_by_table: &BTreeMap<String, TableDataChange>,
+    filter_lines: &[String],
 ) -> String {
     let mut s = String::new();
     s.push_str("======== PostgreSQL 对比汇总 ========\n\n");
@@ -21,6 +22,15 @@ pub fn build_summary(
         "目标库 server_version_num: {}\n\n",
         target.version_num
     ));
+
+    if !filter_lines.is_empty() {
+        s.push_str("对比范围（按表名）:\n");
+        for line in filter_lines {
+            s.push_str(line);
+            s.push('\n');
+        }
+        s.push('\n');
+    }
 
     s.push_str("表结构变化描述:\n");
     if schema_lines.is_empty() {

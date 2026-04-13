@@ -23,9 +23,25 @@ pub struct Args {
     #[arg(long, env = "OUTPUT_DIR")]
     pub output_dir: Option<PathBuf>,
 
-    /// 仅对比这些表（逗号分隔 schema.table 或仅 table，默认 public）。不传则对比全部用户基表；优先于配置文件中的 tables
+    /// 仅对比这些表（逗号分隔 schema.table 或 table，默认 public）。不传则对比全部用户基表；**结构**与**数据**均生效，除非另设 `--schema-tables` / `--data-tables`
     #[arg(long, value_delimiter = ',', num_args = 1..)]
     pub tables: Option<Vec<String>>,
+
+    /// 结构对比仅包含这些表（逗号分隔）；与 `--tables` 二选一逻辑：本项优先于 `--tables` 作用于结构；未设且未设 `--tables` 则结构对比全部用户基表
+    #[arg(long, value_delimiter = ',', num_args = 1..)]
+    pub schema_tables: Option<Vec<String>>,
+
+    /// 结构对比排除这些表（逗号分隔）；在「全部或 include 结果」上再减去
+    #[arg(long, value_delimiter = ',', num_args = 1..)]
+    pub schema_exclude_tables: Option<Vec<String>>,
+
+    /// 数据对比仅包含这些表（逗号分隔）；未设且未设 `--tables` 则数据对比全部用户基表
+    #[arg(long, value_delimiter = ',', num_args = 1..)]
+    pub data_tables: Option<Vec<String>>,
+
+    /// 数据对比排除这些表（逗号分隔）
+    #[arg(long, value_delimiter = ',', num_args = 1..)]
+    pub data_exclude_tables: Option<Vec<String>>,
 }
 
 /// 合并 CLI / 环境变量与配置文件后的最终参数。
@@ -34,5 +50,6 @@ pub struct ResolvedArgs {
     pub source_url: String,
     pub target_url: String,
     pub output_dir: PathBuf,
-    pub tables: Option<Vec<String>>,
+    pub schema_filter: crate::table_filter::TableFilter,
+    pub data_filter: crate::table_filter::TableFilter,
 }
