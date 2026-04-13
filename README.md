@@ -19,11 +19,21 @@ cargo build --release
 
 ### 配置文件（推荐）
 
-在项目目录放置 `postgrelcomparer.toml`，或使用 `--config /path/to/file.toml`。文件中可写 `source_url`、`target_url`、`output_dir`，以及可选的 `tables` 数组。参见仓库根目录的 `postgrelcomparer.toml.example`。
+在项目目录放置 `postgrelcomparer.toml`，或使用 `--config /path/to/file.toml`。文件中可写 `source_url`、`target_url`、`output_dir`，以及可选的 `tables`、**分维度**的 `[schema]` / `[data]`（各自 `include` / `exclude` 表名数组）。参见 `postgrelcomparer.toml.example`。
+
+**表名筛选（结构与数据可分别指定）**
+
+- **结构对比**与**数据对比**各自一套规则：在源库用户基表集合上，先按 **include**（若未指定则视为「全部」），再减去 **exclude**（排除法）。
+- 顶层 **`tables`**：在未为该维度单独配置 `[schema].include` / `[data].include` 时，**同时**作为结构与数据的 include 列表。
+- 若配置文件中已写 `[schema].include` 或 `[data].include`，则顶层 `tables` **不再**合并到该维度的 include（仍可作为另一维度的默认值：例如只配了 `[schema].include` 时，`tables` 仍可作用于数据维度）。
+
+**命令行**：`--schema-tables`、`--schema-exclude-tables`、`--data-tables`、`--data-exclude-tables`（均为逗号分隔 `schema.table` 或 `table`，默认 schema `public`）。`--schema-tables` / `--data-tables` 会覆盖对应维度的 include（含配置文件）；exclude 由 CLI 与配置文件合并。
 
 **优先级**：配置文件提供默认值；**环境变量** `SOURCE_URL` / `TARGET_URL` / `OUTPUT_DIR` 与**命令行** `--source-url` 等可覆盖配置文件。同一键在命令行与环境变量同时出现时，以命令行为准。
 
 `output_dir` 若三处都未设置，默认为 `./out`。
+
+`summary.txt` 开头的 **「对比范围（按表名）」** 会分别打印结构、数据维度的 include / exclude 说明，便于核对是否按表名同步了预期范围。
 
 ### 命令行
 
@@ -35,7 +45,12 @@ cargo run --release -- \
   --source-url "$SOURCE_URL" \
   --target-url "$TARGET_URL" \
   --output-dir ./out \
-  --tables public.t1,schema2.t2   # 可选；不传则对比源库中全部用户基表
+  --tables public.t1,schema2.t2   # 可选：结构与数据同时限定
+
+# 结构全量对比，但数据排除大表
+cargo run --release -- \
+  --source-url "$SOURCE_URL" --target-url "$TARGET_URL" \
+  --data-exclude-tables public.large_events
 
 # 或仅使用配置文件（且当前目录有 postgrelcomparer.toml）
 cargo run --release

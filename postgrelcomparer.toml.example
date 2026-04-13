@@ -5,5 +5,14 @@ source_url = "postgres://user:pass@localhost:5432/source_db"
 target_url = "postgres://user:pass@localhost:5432/target_db"
 output_dir = "./out"
 
-# 可选：仅对比列出的表（与命令行 --tables 一致）
+# 可选：同时作用于「结构」与「数据」的默认表列表（当未在 [schema] / [data] 中单独写 include 时生效）
 # tables = ["public.orders", "billing.invoices"]
+
+# 结构对比：可单独指定仅包含 / 排除（排除在「全部或 include」结果上再减去）
+# [schema]
+# include = ["public.parents", "public.children"]
+# exclude = ["public.temp_sync"]
+
+# 数据对比：可与结构范围不同
+# [data]
+# exclude = ["public.large_log"]

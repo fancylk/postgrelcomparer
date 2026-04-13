@@ -3,14 +3,28 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+/// 配置文件中单维度（结构或数据）的 include / exclude 表名列表。
+#[derive(Debug, Default, Deserialize)]
+pub struct DimensionTables {
+    /// 仅这些表参与该维度；省略表示「全部用户基表」（再应用 exclude）
+    pub include: Option<Vec<String>>,
+    /// 从该维度中排除的表
+    pub exclude: Option<Vec<String>>,
+}
+
 /// TOML 配置文件中的可选字段（与 CLI 合并：CLI / 环境变量优先）。
 #[derive(Debug, Default, Deserialize)]
 pub struct FileConfig {
     pub source_url: Option<String>,
     pub target_url: Option<String>,
     pub output_dir: Option<std::path::PathBuf>,
-    /// 与 `--tables` 相同：schema.table 或表名（默认 public）
+    /// 与 `--tables` 相同：同时作用于结构与数据（若未单独配置 `[schema]` / `[data]` 的 include）
     pub tables: Option<Vec<String>>,
+
+    #[serde(default)]
+    pub schema: Option<DimensionTables>,
+    #[serde(default)]
+    pub data: Option<DimensionTables>,
 }
 
 pub fn load_file_config(path: &Path) -> Result<FileConfig> {

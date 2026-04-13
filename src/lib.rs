@@ -8,3 +8,4 @@ pub mod relation_objects;
 pub mod run;
 pub mod schema_diff;
 pub mod summary;
+pub mod table_filter;
