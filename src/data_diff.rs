@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{anyhow, Result};
-use tokio_postgres::types::ToSql;
 use tokio_postgres::Client;
 
 use crate::emit::{quote_ident, quote_literal};
@@ -25,18 +24,25 @@ pub async fn diff_table_data(
     target: &Client,
     schema: &TableSchema,
     target_schema: &TableSchema,
+    assume_post_schema_alignment: bool,
 ) -> Result<DataDiffResult> {
     let mut out = DataDiffResult::default();
     let tid = &schema.id;
     let key = tid.qualified();
 
-    let common_cols = common_columns_ordered(schema, target_schema);
-    if common_cols.is_empty() {
+    let compare_cols = common_columns_ordered(schema, target_schema);
+    if compare_cols.is_empty() {
         return Err(anyhow!("表 {} 没有可对齐的共有列", key));
     }
+    let write_cols = if assume_post_schema_alignment {
+        schema.columns.iter().map(|c| c.name.clone()).collect()
+    } else {
+        compare_cols.clone()
+    };
 
     if schema.primary_key.is_empty() {
-        multiset_diff_no_pk(source, target, tid, schema, &common_cols, &mut out).await?;
+        multiset_diff_no_pk(source, target, tid, schema, &compare_cols, &write_cols, &mut out)
+            .await?;
         return Ok(out);
     }
 
@@ -45,8 +51,8 @@ pub async fn diff_table_data(
         target,
         tid,
         schema,
-        target_schema,
-        &common_cols,
+        &compare_cols,
+        &write_cols,
         &mut out,
     )
     .await?;
@@ -60,50 +66,35 @@ pub async fn append_full_table_copy(
     out: &mut DataDiffResult,
 ) -> Result<()> {
     let tid = &schema.id;
-    let cols: Vec<&str> = schema.columns.iter().map(|c| c.name.as_str()).collect();
+    let cols: Vec<String> = schema.columns.iter().map(|c| c.name.clone()).collect();
     if cols.is_empty() {
         return Ok(());
     }
+    let literal_exprs = build_literal_exprs(schema, &cols, tid)?;
 
-    let sel_cols: String = cols
-        .iter()
-        .map(|c| format!("t.{}", quote_ident(c)))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let sql = format!("SELECT t.ctid::text, {sel_cols} FROM {} t", tid.qualified());
+    let sql = format!(
+        "SELECT {}.ctid::text, {} FROM {}",
+        tid.qualified(),
+        literal_exprs.join(", "),
+        tid.qualified()
+    );
     let rows = source.query(&sql, &[]).await?;
 
     let ch = out.per_table.entry(tid.qualified()).or_default();
+    let mut seen_no_pk_row_counts: HashMap<String, i64> = HashMap::new();
 
     for row in rows {
-        let ctid: String = row.get(0);
-        let where_sql = "t.ctid = $1::tid";
-        let params: [&(dyn ToSql + Sync); 1] = [&ctid];
-
-        let mut vals = Vec::new();
-        for cname in cols.iter() {
-            let ctype = schema
-                .columns
-                .iter()
-                .find(|c| c.name == *cname)
-                .map(|c| c.type_sql.as_str())
-                .unwrap_or("text");
-            let lit = quote_cell(source, tid, cname, ctype, where_sql, &params).await?;
-            vals.push(lit);
+        let vals = collect_literals_from_row(&row, 1, cols.len());
+        if schema.primary_key.is_empty() {
+            let key = vals.join("\x1f");
+            let desired = seen_no_pk_row_counts.get(&key).copied().unwrap_or(0) + 1;
+            seen_no_pk_row_counts.insert(key, desired);
+            out.dml
+                .push(build_guarded_insert_for_no_pk(tid, &cols, &vals, desired));
+        } else {
+            out.dml
+                .push(build_upsert_from_literals(tid, &cols, &vals, &schema.primary_key));
         }
-
-        let col_list = cols
-            .iter()
-            .map(|c| quote_ident(c))
-            .collect::<Vec<_>>()
-            .join(", ");
-        out.dml.push(format!(
-            "INSERT INTO {} ({}) VALUES ({});",
-            tid.qualified(),
-            col_list,
-            vals.join(", ")
-        ));
         ch.inserts += 1;
     }
 
@@ -131,30 +122,139 @@ fn row_hash_sql(cols: &[String], tid: &TableId) -> String {
             )
         })
         .collect();
-    format!("md5(concat_ws(E'\\x1e', {}))", parts.join(", "))
+    // 避免 concat_ws 变参在列数很多时触发 PostgreSQL 的 100 参数上限。
+    format!(
+        "md5(array_to_string(ARRAY[{}], E'\\x1e'))",
+        parts.join(", ")
+    )
 }
 
-async fn quote_cell(
-    client: &Client,
-    tid: &TableId,
-    col_name: &str,
-    col_type: &str,
-    where_sql: &str,
-    params: &[&(dyn ToSql + Sync)],
-) -> Result<String> {
-    let sql = format!(
-        "SELECT quote_nullable((t.{})::{})::text FROM {} t WHERE {}",
-        quote_ident(col_name),
-        col_type,
+fn build_literal_exprs(schema: &TableSchema, cols: &[String], tid: &TableId) -> Result<Vec<String>> {
+    let mut exprs = Vec::with_capacity(cols.len());
+    for cname in cols {
+        let ctype = schema
+            .columns
+            .iter()
+            .find(|c| c.name == *cname)
+            .map(|c| c.type_sql.as_str())
+            .ok_or_else(|| anyhow!("表 {} 缺少列定义 {}", tid.qualified(), cname))?;
+        exprs.push(format!(
+            "quote_nullable(({}.{})::{})::text",
+            tid.qualified(),
+            quote_ident(cname),
+            ctype
+        ));
+    }
+    Ok(exprs)
+}
+
+fn collect_literals_from_row(row: &tokio_postgres::Row, start: usize, count: usize) -> Vec<String> {
+    let mut vals = Vec::with_capacity(count);
+    for idx in start..(start + count) {
+        let lit: String = row.get(idx);
+        vals.push(lit);
+    }
+    vals
+}
+
+fn is_sql_null_literal(s: &str) -> bool {
+    s.trim().eq_ignore_ascii_case("null")
+}
+
+fn needs_forced_update_for_extra_cols(
+    extra_col_indexes: &[usize],
+    source_literals: &[String],
+) -> bool {
+    extra_col_indexes
+        .iter()
+        .any(|idx| !is_sql_null_literal(&source_literals[*idx]))
+}
+
+fn build_insert_from_literals(tid: &TableId, cols: &[String], vals: &[String]) -> String {
+    let col_list = cols
+        .iter()
+        .map(|c| quote_ident(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "INSERT INTO {} ({}) VALUES ({})",
         tid.qualified(),
-        where_sql
-    );
-    let row = client
-        .query_one(&sql, params)
-        .await
-        .map_err(|e| anyhow!("生成列字面量失败 {}.{}: {e}", tid.qualified(), col_name))?;
-    let s: String = row.get(0);
-    Ok(s)
+        col_list,
+        vals.join(", ")
+    )
+}
+
+fn build_upsert_from_literals(
+    tid: &TableId,
+    cols: &[String],
+    vals: &[String],
+    pk: &[String],
+) -> String {
+    let mut sql = build_insert_from_literals(tid, cols, vals);
+    let pk_q = pk
+        .iter()
+        .map(|c| quote_ident(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let pk_set: std::collections::BTreeSet<_> = pk.iter().collect();
+    let sets = cols
+        .iter()
+        .filter(|c| !pk_set.contains(c))
+        .map(|c| format!("{} = EXCLUDED.{}", quote_ident(c), quote_ident(c)))
+        .collect::<Vec<_>>();
+    let changed_predicates = cols
+        .iter()
+        .filter(|c| !pk_set.contains(c))
+        .map(|c| {
+            format!(
+                "{}.{} IS DISTINCT FROM EXCLUDED.{}",
+                tid.qualified(),
+                quote_ident(c),
+                quote_ident(c)
+            )
+        })
+        .collect::<Vec<_>>();
+    if sets.is_empty() {
+        sql.push_str(&format!(" ON CONFLICT ({pk_q}) DO NOTHING;"));
+    } else {
+        sql.push_str(&format!(
+            " ON CONFLICT ({pk_q}) DO UPDATE SET {} WHERE {};",
+            sets.join(", "),
+            changed_predicates.join(" OR ")
+        ));
+    }
+    sql
+}
+
+fn build_row_match_predicate(cols: &[String], vals: &[String]) -> String {
+    cols.iter()
+        .zip(vals.iter())
+        .map(|(c, v)| format!("{} IS NOT DISTINCT FROM {}", quote_ident(c), v))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn build_guarded_insert_for_no_pk(
+    tid: &TableId,
+    cols: &[String],
+    vals: &[String],
+    desired_count: i64,
+) -> String {
+    let col_list = cols
+        .iter()
+        .map(|c| quote_ident(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let row_pred = build_row_match_predicate(cols, vals);
+    format!(
+        "INSERT INTO {} ({}) SELECT {} WHERE (SELECT COUNT(*) FROM {} WHERE {}) < {};",
+        tid.qualified(),
+        col_list,
+        vals.join(", "),
+        tid.qualified(),
+        row_pred,
+        desired_count
+    )
 }
 
 async fn multiset_diff_no_pk(
@@ -162,34 +262,45 @@ async fn multiset_diff_no_pk(
     target: &Client,
     tid: &TableId,
     schema: &TableSchema,
-    cols: &[String],
+    compare_cols: &[String],
+    write_cols: &[String],
     out: &mut DataDiffResult,
 ) -> Result<()> {
-    let hsql = row_hash_sql(cols, tid);
-    let sql = format!(
-        "SELECT ({hsql}) AS h, t.ctid::text AS ctid FROM {} t",
+    let hsql = row_hash_sql(compare_cols, tid);
+    let target_sql = format!(
+        "SELECT ({hsql}) AS h, {}.ctid::text AS ctid FROM {}",
+        tid.qualified(),
+        tid.qualified()
+    );
+    let source_literal_exprs = build_literal_exprs(schema, write_cols, tid)?;
+    let source_sql = format!(
+        "SELECT ({hsql}) AS h, {}.ctid::text AS ctid, {} FROM {}",
+        tid.qualified(),
+        source_literal_exprs.join(", "),
         tid.qualified()
     );
 
-    let mut src_by_hash: HashMap<Vec<u8>, Vec<String>> = HashMap::new();
-    for row in source.query(&sql, &[]).await? {
-        let h: Vec<u8> = row.get(0);
+    let mut src_by_hash: HashMap<String, Vec<String>> = HashMap::new();
+    let mut src_literals_by_ctid: HashMap<String, Vec<String>> = HashMap::new();
+    for row in source.query(&source_sql, &[]).await? {
+        let h: String = row.get(0);
         let ctid: String = row.get(1);
-        src_by_hash.entry(h).or_default().push(ctid);
+        src_by_hash.entry(h).or_default().push(ctid.clone());
+        src_literals_by_ctid.insert(ctid, collect_literals_from_row(&row, 2, write_cols.len()));
     }
 
-    let mut tgt_by_hash: HashMap<Vec<u8>, Vec<String>> = HashMap::new();
-    for row in target.query(&sql, &[]).await? {
-        let h: Vec<u8> = row.get(0);
+    let mut tgt_by_hash: HashMap<String, Vec<String>> = HashMap::new();
+    for row in target.query(&target_sql, &[]).await? {
+        let h: String = row.get(0);
         let ctid: String = row.get(1);
         tgt_by_hash.entry(h).or_default().push(ctid);
     }
 
-    let mut src_counts: HashMap<Vec<u8>, i64> = HashMap::new();
+    let mut src_counts: HashMap<String, i64> = HashMap::new();
     for (h, v) in &src_by_hash {
         src_counts.insert(h.clone(), v.len() as i64);
     }
-    let mut tgt_counts: HashMap<Vec<u8>, i64> = HashMap::new();
+    let mut tgt_counts: HashMap<String, i64> = HashMap::new();
     for (h, v) in &tgt_by_hash {
         tgt_counts.insert(h.clone(), v.len() as i64);
     }
@@ -226,7 +337,8 @@ async fn multiset_diff_no_pk(
         sorted.sort();
         for ctid in sorted.iter().take(excess) {
             out.dml.push(format!(
-                "DELETE FROM {} t WHERE t.ctid = '{}'::tid;",
+                "DELETE FROM {} WHERE {}.ctid = '{}'::tid;",
+                tid.qualified(),
                 tid.qualified(),
                 ctid.replace('\'', "''")
             ));
@@ -243,9 +355,16 @@ async fn multiset_diff_no_pk(
         let excess = (sc - tc) as usize;
         let mut sorted = src_ctids.clone();
         sorted.sort();
-        for ctid in sorted.iter().take(excess) {
-            let ins = build_insert_from_ctid(source, tid, schema, cols, ctid).await?;
-            out.dml.push(ins);
+        for (idx, ctid) in sorted.iter().take(excess).enumerate() {
+            if let Some(vals) = src_literals_by_ctid.get(ctid) {
+                let desired_count = tc + (idx as i64) + 1;
+                out.dml.push(build_guarded_insert_for_no_pk(
+                    tid,
+                    write_cols,
+                    vals,
+                    desired_count,
+                ));
+            }
         }
     }
 
@@ -263,51 +382,18 @@ async fn multiset_diff_no_pk(
     Ok(())
 }
 
-async fn build_insert_from_ctid(
-    source: &Client,
-    tid: &TableId,
-    schema: &TableSchema,
-    cols: &[String],
-    ctid: &str,
-) -> Result<String> {
-    let where_sql = "t.ctid = $1::tid";
-    let params: [&(dyn ToSql + Sync); 1] = [&ctid];
-    let mut vals = Vec::new();
-    for cname in cols {
-        let ctype = schema
-            .columns
-            .iter()
-            .find(|c| c.name == *cname)
-            .map(|c| c.type_sql.as_str())
-            .unwrap_or("text");
-        let lit = quote_cell(source, tid, cname, ctype, where_sql, &params).await?;
-        vals.push(lit);
-    }
-    let col_list = cols
-        .iter()
-        .map(|c| quote_ident(c))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Ok(format!(
-        "INSERT INTO {} ({}) VALUES ({});",
-        tid.qualified(),
-        col_list,
-        vals.join(", ")
-    ))
-}
-
 async fn pk_diff(
     source: &Client,
     target: &Client,
     tid: &TableId,
     schema: &TableSchema,
-    target_schema: &TableSchema,
-    cols: &[String],
+    compare_cols: &[String],
+    write_cols: &[String],
     out: &mut DataDiffResult,
 ) -> Result<()> {
     let pk = &schema.primary_key;
     for c in pk {
-        if !cols.contains(c) {
+        if !compare_cols.contains(c) {
             return Err(anyhow!(
                 "表 {} 的主键列 {} 不在共有列中，无法生成 DML",
                 tid.qualified(),
@@ -316,57 +402,73 @@ async fn pk_diff(
         }
     }
 
-    let hsql = row_hash_sql(cols, tid);
-    let mut sel = Vec::new();
+    let hsql = row_hash_sql(compare_cols, tid);
+    let mut target_sel = Vec::new();
     for c in pk {
-        sel.push(format!("{}.{}::text", tid.qualified(), quote_ident(c)));
+        target_sel.push(format!("{}.{}::text", tid.qualified(), quote_ident(c)));
     }
-    sel.push(format!("{hsql} AS h"));
-    let sql = format!("SELECT {} FROM {}", sel.join(", "), tid.qualified());
+    target_sel.push(format!("{hsql} AS h"));
+    let target_sql = format!("SELECT {} FROM {}", target_sel.join(", "), tid.qualified());
 
-    let mut tgt: HashMap<String, Vec<u8>> = HashMap::new();
-    for row in target.query(&sql, &[]).await? {
+    let mut tgt: HashMap<String, String> = HashMap::new();
+    for row in target.query(&target_sql, &[]).await? {
         let mut pk_vals = Vec::new();
         for i in 0..pk.len() {
             let v: Option<String> = row.get(i);
             pk_vals.push(v.unwrap_or_default());
         }
-        let h: Vec<u8> = row.get(pk.len());
+        let h: String = row.get(pk.len());
         let key = pk_vals.join("\x1f");
         tgt.insert(key, h);
     }
 
     let mut ch = TableDataChange::default();
+    let force_update_for_extra_cols = write_cols.len() > compare_cols.len();
+    let compare_col_set: std::collections::BTreeSet<_> = compare_cols.iter().collect();
+    let extra_col_indexes: Vec<usize> = write_cols
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, c)| (!compare_col_set.contains(c)).then_some(idx))
+        .collect();
+    let source_literal_exprs = build_literal_exprs(schema, write_cols, tid)?;
+    let mut source_sel = Vec::new();
+    for c in pk {
+        source_sel.push(format!("{}.{}::text", tid.qualified(), quote_ident(c)));
+    }
+    source_sel.push(format!("{hsql} AS h"));
+    source_sel.extend(source_literal_exprs);
+    let source_sql = format!("SELECT {} FROM {}", source_sel.join(", "), tid.qualified());
 
-    for row in source.query(&sql, &[]).await? {
+    for row in source.query(&source_sql, &[]).await? {
         let mut pk_vals = Vec::new();
         for i in 0..pk.len() {
             let v: Option<String> = row.get(i);
             pk_vals.push(v.unwrap_or_default());
         }
-        let h: Vec<u8> = row.get(pk.len());
+        let h: String = row.get(pk.len());
         let key = pk_vals.join("\x1f");
+        let vals = collect_literals_from_row(&row, pk.len() + 1, write_cols.len());
 
         match tgt.remove(&key) {
             None => {
                 ch.inserts += 1;
-                let ins = fetch_insert_statement(source, tid, schema, cols, pk, &pk_vals).await?;
-                out.dml.push(ins);
+                out.dml.push(build_upsert_from_literals(
+                    tid,
+                    write_cols,
+                    &vals,
+                    &schema.primary_key,
+                ));
             }
             Some(th) => {
-                if th != h {
+                let needs_extra_cols_update = force_update_for_extra_cols
+                    && needs_forced_update_for_extra_cols(&extra_col_indexes, &vals);
+                if th != h || needs_extra_cols_update {
                     ch.updates += 1;
-                    let upd = fetch_update_statement(
-                        source,
-                        tid,
-                        schema,
-                        target_schema,
-                        cols,
-                        pk,
-                        &pk_vals,
-                    )
-                    .await?;
-                    out.dml.push(upd);
+                    if let Some(upd) =
+                        build_update_from_literals(tid, write_cols, pk, &pk_vals, &vals)
+                    {
+                        out.dml.push(upd);
+                    }
                 }
             }
         }
@@ -393,84 +495,123 @@ fn where_pk_text_clause(pk: &[String], pk_vals: &[String]) -> String {
         .join(" AND ")
 }
 
-async fn fetch_insert_statement(
-    source: &Client,
+fn build_update_from_literals(
     tid: &TableId,
-    schema: &TableSchema,
     cols: &[String],
     pk: &[String],
     pk_vals: &[String],
-) -> Result<String> {
-    let where_sql = where_pk_text_clause(pk, pk_vals);
-    let mut vals = Vec::new();
-    for cname in cols {
-        let ctype = schema
-            .columns
-            .iter()
-            .find(|c| c.name == *cname)
-            .map(|c| c.type_sql.as_str())
-            .unwrap_or("text");
-        let lit = quote_cell(source, tid, cname, ctype, &where_sql, &[]).await?;
-        vals.push(lit);
-    }
-    let col_list = cols
-        .iter()
-        .map(|c| quote_ident(c))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Ok(format!(
-        "INSERT INTO {} ({}) VALUES ({});",
-        tid.qualified(),
-        col_list,
-        vals.join(", ")
-    ))
-}
-
-async fn fetch_update_statement(
-    source: &Client,
-    tid: &TableId,
-    schema: &TableSchema,
-    target_schema: &TableSchema,
-    cols: &[String],
-    pk: &[String],
-    pk_vals: &[String],
-) -> Result<String> {
+    vals: &[String],
+) -> Option<String> {
     let where_sql = where_pk_text_clause(pk, pk_vals);
     let pk_set: std::collections::BTreeSet<_> = pk.iter().collect();
 
     let mut sets = Vec::new();
-    for cname in cols {
+    let mut changed = Vec::new();
+    for (idx, cname) in cols.iter().enumerate() {
         if pk_set.contains(&cname) {
             continue;
         }
-        let s_col = schema.columns.iter().find(|c| c.name == *cname);
-        let t_col = target_schema.columns.iter().find(|c| c.name == *cname);
-        let _type_changed = s_col.map(|c| &c.type_sql) != t_col.map(|c| &c.type_sql);
-        if _type_changed {
-            // 类型不同仍尝试按源类型序列化；目标执行时若失败需人工调整
-        }
-        let ctype = s_col
-            .map(|c| c.type_sql.as_str())
-            .or_else(|| t_col.map(|c| c.type_sql.as_str()))
-            .unwrap_or("text");
-        let lit = quote_cell(source, tid, cname, ctype, &where_sql, &[]).await?;
-        sets.push(format!("{} = {}", quote_ident(cname), lit));
-    }
-    if sets.is_empty() {
-        return Ok(format!(
-            "-- 表 {} 主键外列无变化或仅主键列，跳过 UPDATE\n",
-            tid.qualified()
+        sets.push(format!("{} = {}", quote_ident(cname), vals[idx]));
+        changed.push(format!(
+            "{} IS DISTINCT FROM {}",
+            quote_ident(cname),
+            vals[idx]
         ));
     }
-    Ok(format!(
-        "UPDATE {} SET {} WHERE {};",
+    if sets.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "UPDATE {} SET {} WHERE {} AND ({});",
         tid.qualified(),
         sets.join(", "),
-        where_sql
+        where_sql,
+        changed.join(" OR ")
     ))
 }
 
 fn build_delete(tid: &TableId, pk: &[String], pk_vals: &[String]) -> String {
     let w = where_pk_text_clause(pk, pk_vals);
     format!("DELETE FROM {} WHERE {};", tid.qualified(), w)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tid() -> TableId {
+        TableId {
+            schema: "public".to_string(),
+            name: "demo".to_string(),
+        }
+    }
+
+    #[test]
+    fn upsert_uses_conflict_update_with_change_guard() {
+        let sql = build_upsert_from_literals(
+            &tid(),
+            &["id".into(), "name".into()],
+            &["'1'".into(), "'alice'".into()],
+            &["id".into()],
+        );
+        assert!(sql.contains("ON CONFLICT (\"id\") DO UPDATE SET"));
+        assert!(sql.contains("\"name\" = EXCLUDED.\"name\""));
+        assert!(sql.contains("\"public\".\"demo\".\"name\" IS DISTINCT FROM EXCLUDED.\"name\""));
+    }
+
+    #[test]
+    fn upsert_pk_only_falls_back_to_do_nothing() {
+        let sql =
+            build_upsert_from_literals(&tid(), &["id".into()], &["'1'".into()], &["id".into()]);
+        assert!(sql.contains("ON CONFLICT (\"id\") DO NOTHING;"));
+    }
+
+    #[test]
+    fn guarded_insert_for_no_pk_uses_count_predicate() {
+        let sql = build_guarded_insert_for_no_pk(
+            &tid(),
+            &["a".into(), "b".into()],
+            &["'1'".into(), "NULL".into()],
+            2,
+        );
+        assert!(sql.contains("INSERT INTO \"public\".\"demo\" (\"a\", \"b\") SELECT '1', NULL"));
+        assert!(sql.contains("\"a\" IS NOT DISTINCT FROM '1'"));
+        assert!(sql.contains("\"b\" IS NOT DISTINCT FROM NULL"));
+        assert!(sql.contains("< 2;"));
+    }
+
+    #[test]
+    fn update_from_literals_is_guarded_and_skips_pk_only() {
+        let sql = build_update_from_literals(
+            &tid(),
+            &["id".into(), "name".into()],
+            &["id".into()],
+            &["1".into()],
+            &["'1'".into(), "'bob'".into()],
+        )
+        .expect("should build update");
+        assert!(sql.contains("UPDATE \"public\".\"demo\" SET \"name\" = 'bob'"));
+        assert!(sql.contains("\"name\" IS DISTINCT FROM 'bob'"));
+
+        let none = build_update_from_literals(
+            &tid(),
+            &["id".into()],
+            &["id".into()],
+            &["1".into()],
+            &["'1'".into()],
+        );
+        assert!(none.is_none());
+    }
+
+    #[test]
+    fn forced_update_checks_extra_columns_non_null() {
+        assert!(needs_forced_update_for_extra_cols(
+            &[1],
+            &["'1'".into(), "'x'".into()]
+        ));
+        assert!(!needs_forced_update_for_extra_cols(
+            &[1],
+            &["'1'".into(), "NULL".into()]
+        ));
+    }
 }

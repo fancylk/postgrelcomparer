@@ -11,6 +11,7 @@ use crate::relation_objects::{
 #[derive(Debug, Default)]
 pub struct SchemaDiff {
     pub ddl: Vec<String>,
+    pub post_dml_ddl: Vec<String>,
     pub table_descriptions: Vec<String>,
 }
 
@@ -28,6 +29,7 @@ pub fn diff_schemas(
 ) -> Result<SchemaDiff> {
     let mut out = SchemaDiff::default();
     let mut fk_ddls: Vec<String> = Vec::new();
+    let mut deferred_trigger_ddls: Vec<String> = Vec::new();
 
     // 目标库多出的表：生成带注释的 DROP（默认注释掉，避免误删）
     for tid in target_tables.difference(source_tables) {
@@ -50,7 +52,8 @@ pub fn diff_schemas(
             .ok_or_else(|| anyhow::anyhow!("缺少源表结构: {}", tid.qualified()))?;
         out.ddl.push(build_create_table(s));
         let obj = source_objs.get(tid).cloned().unwrap_or_default();
-        let extra = ddl_for_new_table_from_source(tid, &obj, &mut fk_ddls);
+        let extra =
+            ddl_for_new_table_from_source(tid, &obj, &mut fk_ddls, &mut deferred_trigger_ddls);
         if !extra.is_empty() {
             out.ddl.push(extra.join("\n"));
         }
@@ -87,7 +90,7 @@ pub fn diff_schemas(
         for (name, sc) in &sm {
             if !tm.contains_key(name) {
                 let mut col = format!(
-                    "ALTER TABLE {} ADD COLUMN {} {}",
+                    "ALTER TABLE {} ADD COLUMN IF NOT EXISTS {} {}",
                     tid.qualified(),
                     quote_ident(name),
                     sc.type_sql
@@ -170,7 +173,13 @@ pub fn diff_schemas(
 
         let s_obj = source_objs.get(tid).cloned().unwrap_or_default();
         let t_obj = target_objs.get(tid).cloned().unwrap_or_default();
-        let rel_ddl = diff_relation_objects_for_shared_table(tid, &s_obj, &t_obj, &mut fk_ddls);
+        let rel_ddl = diff_relation_objects_for_shared_table(
+            tid,
+            &s_obj,
+            &t_obj,
+            &mut fk_ddls,
+            &mut deferred_trigger_ddls,
+        );
         if !rel_ddl.is_empty() {
             out.ddl.push(format!(
                 "-- 表 {} 的索引 / CHECK / 外键 / 触发器 / 序列归属\n{}",
@@ -190,6 +199,7 @@ pub fn diff_schemas(
             fk_ddls.join("\n")
         ));
     }
+    out.post_dml_ddl = deferred_trigger_ddls;
 
     Ok(out)
 }
@@ -238,7 +248,7 @@ fn pk_realign_ddl(tid: &TableId, source: &TableSchema, target: &TableSchema) -> 
 fn build_create_table(s: &TableSchema) -> String {
     let mut lines = Vec::new();
     lines.push(format!("CREATE TABLE IF NOT EXISTS {} (", s.id.qualified()));
-    let col_defs: Vec<String> = s
+    let mut col_defs: Vec<String> = s
         .columns
         .iter()
         .map(|c| {
@@ -252,9 +262,6 @@ fn build_create_table(s: &TableSchema) -> String {
             d
         })
         .collect();
-    lines.push(col_defs.join(",\n"));
-    lines.push(");".to_string());
-
     if !s.primary_key.is_empty() {
         let cols: Vec<String> = s
             .primary_key
@@ -262,20 +269,17 @@ fn build_create_table(s: &TableSchema) -> String {
             .map(|c| quote_ident(c.as_str()))
             .collect();
         if let Some(ref name) = s.primary_key_constraint {
-            lines.push(format!(
-                "ALTER TABLE {} ADD CONSTRAINT {} PRIMARY KEY ({});",
-                s.id.qualified(),
+            col_defs.push(format!(
+                "    CONSTRAINT {} PRIMARY KEY ({})",
                 quote_ident(name),
                 cols.join(", ")
             ));
         } else {
-            lines.push(format!(
-                "ALTER TABLE {} ADD PRIMARY KEY ({});",
-                s.id.qualified(),
-                cols.join(", ")
-            ));
+            col_defs.push(format!("    PRIMARY KEY ({})", cols.join(", ")));
         }
     }
+    lines.push(col_defs.join(",\n"));
+    lines.push(");".to_string());
 
     lines.join("\n")
 }

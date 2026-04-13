@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
 use clap::Parser;
-use postgrelcomparer::cli::{Args, ResolvedArgs};
+use postgrelcomparer::cli::{Args, CompareContent, ResolvedArgs, SqlOutputMode};
 use postgrelcomparer::config_file::load_file_config;
 use postgrelcomparer::run::run;
 use postgrelcomparer::table_filter::{parse_table_specs, TableFilter};
@@ -121,12 +121,28 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
         file_tables,
     )?;
 
+    let compare_content = args
+        .compare_content
+        .or_else(|| file.as_ref().and_then(|f| f.compare_content))
+        .unwrap_or(CompareContent::Both);
+    let sql_output_mode = args
+        .sql_output_mode
+        .or_else(|| file.as_ref().and_then(|f| f.sql_output_mode))
+        .unwrap_or(SqlOutputMode::Split);
+    let output_prefix = args
+        .output_prefix
+        .or_else(|| file.as_ref().and_then(|f| f.output_prefix.clone()))
+        .unwrap_or_else(|| "incremental".to_string());
+
     Ok(ResolvedArgs {
         source_url,
         target_url,
         output_dir,
         schema_filter,
         data_filter,
+        compare_content,
+        sql_output_mode,
+        output_prefix,
     })
 }
 

@@ -5,7 +5,6 @@
 use std::process::Command;
 
 #[test]
-#[ignore = "需要 Docker 与 psql；运行: ./scripts/e2e-table-filters.sh 或 cargo test -- --ignored"]
 fn e2e_table_filters_via_shell() {
     let root = env!("CARGO_MANIFEST_DIR");
     let script = format!("{root}/scripts/e2e-table-filters.sh");

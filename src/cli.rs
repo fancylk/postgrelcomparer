@@ -1,6 +1,23 @@
 use std::path::PathBuf;
 
 use clap::Parser;
+use clap::ValueEnum;
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CompareContent {
+    Schema,
+    Data,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SqlOutputMode {
+    Split,
+    Merged,
+}
 
 /// 对比两个 PostgreSQL 数据库的结构与数据，生成可在目标库执行的增量 DDL/DML 与汇总报告。
 #[derive(Debug, Parser)]
@@ -42,6 +59,18 @@ pub struct Args {
     /// 数据对比排除这些表（逗号分隔）
     #[arg(long, value_delimiter = ',', num_args = 1..)]
     pub data_exclude_tables: Option<Vec<String>>,
+
+    /// 对比内容：schema（仅结构）/data（仅数据）/both（结构+数据）
+    #[arg(long, value_enum)]
+    pub compare_content: Option<CompareContent>,
+
+    /// 当 compare_content=both 时，SQL 输出模式：split（分两个 .sql）/merged（合并一个 .sql）
+    #[arg(long, value_enum)]
+    pub sql_output_mode: Option<SqlOutputMode>,
+
+    /// SQL 输出文件前缀（后缀固定 .sql）
+    #[arg(long)]
+    pub output_prefix: Option<String>,
 }
 
 /// 合并 CLI / 环境变量与配置文件后的最终参数。
@@ -52,4 +81,7 @@ pub struct ResolvedArgs {
     pub output_dir: PathBuf,
     pub schema_filter: crate::table_filter::TableFilter,
     pub data_filter: crate::table_filter::TableFilter,
+    pub compare_content: CompareContent,
+    pub sql_output_mode: SqlOutputMode,
+    pub output_prefix: String,
 }

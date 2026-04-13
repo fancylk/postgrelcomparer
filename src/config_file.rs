@@ -25,6 +25,9 @@ pub struct FileConfig {
     pub schema: Option<DimensionTables>,
     #[serde(default)]
     pub data: Option<DimensionTables>,
+    pub compare_content: Option<crate::cli::CompareContent>,
+    pub sql_output_mode: Option<crate::cli::SqlOutputMode>,
+    pub output_prefix: Option<String>,
 }
 
 pub fn load_file_config(path: &Path) -> Result<FileConfig> {

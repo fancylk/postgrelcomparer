@@ -56,15 +56,18 @@ cargo run --quiet --release -- \
   --target-url "$TARGET_URL" \
   --output-dir "$OUT_DIR"
 
-test -f "$OUT_DIR/incremental.ddl"
-test -f "$OUT_DIR/incremental.dml"
 test -f "$OUT_DIR/summary.txt"
 
+DDL_SQL="$OUT_DIR/incremental_schema.sql"
+DML_SQL="$OUT_DIR/incremental_data.sql"
+test -f "$DDL_SQL"
+test -f "$DML_SQL"
+
 echo "==> 对目标执行 DDL"
-psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$OUT_DIR/incremental.ddl"
+psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$DDL_SQL"
 
 echo "==> 对目标执行 DML"
-psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$OUT_DIR/incremental.dml"
+psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$DML_SQL"
 
 echo "==> 校验：public + app 数据与源一致（pg_dump --column-inserts，排序后 diff）"
 dump_inserts() {

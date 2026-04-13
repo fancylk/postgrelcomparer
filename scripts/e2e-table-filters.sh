@@ -58,8 +58,8 @@ cargo run --quiet --release -- \
   --data-tables public.filter_sync,public.filter_skip_ddl \
   --data-exclude-tables public.filter_schema_only
 
-DDL="$OUT_DIR/incremental.ddl"
-DML="$OUT_DIR/incremental.dml"
+DDL="$OUT_DIR/incremental_schema.sql"
+DML="$OUT_DIR/incremental_data.sql"
 SUM="$OUT_DIR/summary.txt"
 
 test -f "$DDL" && test -f "$DML" && test -f "$SUM"
@@ -111,9 +111,9 @@ psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$DDL"
 psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$DML"
 
 echo "==> 断言目标库状态"
-# filter_sync 行级应与源一致
-diff -q <(psql "$SOURCE_URL" -At -c "SELECT id, v, flag FROM public.filter_sync ORDER BY id") \
-  <(psql "$TARGET_URL" -At -c "SELECT id, v, flag FROM public.filter_sync ORDER BY id") >/dev/null
+# filter_sync 行级应与源一致（共有列 id, v；flag 为 DDL 新增列，由 DEFAULT 填充，不参与数据 diff）
+diff -q <(psql "$SOURCE_URL" -At -c "SELECT id, v FROM public.filter_sync ORDER BY id") \
+  <(psql "$TARGET_URL" -At -c "SELECT id, v FROM public.filter_sync ORDER BY id") >/dev/null
 
 # filter_schema_only：列集合与源一致；数据不要求一致（未做数据同步）
 SC_COLS_SRC=$(psql "$SOURCE_URL" -At -c "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='filter_schema_only' ORDER BY ordinal_position")
