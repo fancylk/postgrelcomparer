@@ -74,7 +74,7 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
         .or_else(|| file.as_ref().and_then(|f| f.source_url.clone()))
         .ok_or_else(|| {
             anyhow!(
-                "缺少 source_url：请在命令行、环境变量 SOURCE_URL 或配置文件中提供（可用 --config 或当前目录下的 postgrelcomparer.toml）"
+                "缺少 source_url（待迁移库）：请在命令行、环境变量 SOURCE_URL 或配置文件中提供（可用 --config 或当前目录下的 postgrelcomparer.toml）"
             )
         })?;
 
@@ -83,7 +83,7 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
         .or_else(|| file.as_ref().and_then(|f| f.target_url.clone()))
         .ok_or_else(|| {
             anyhow!(
-                "缺少 target_url：请在命令行、环境变量 TARGET_URL 或配置文件中提供（可用 --config 或当前目录下的 postgrelcomparer.toml）"
+                "缺少 target_url（目标状态库）：请在命令行、环境变量 TARGET_URL 或配置文件中提供（可用 --config 或当前目录下的 postgrelcomparer.toml）"
             )
         })?;
 

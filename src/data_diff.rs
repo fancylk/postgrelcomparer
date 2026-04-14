@@ -70,7 +70,7 @@ pub async fn diff_table_data(
     Ok(out)
 }
 
-/// 源库独有、将在目标库新建的表：生成全量 INSERT（按 ctid 逐行，避免主键依赖）。
+/// 目标库独有、将在源库新建的表：生成全量 INSERT（按 ctid 逐行，避免主键依赖）。
 pub async fn append_full_table_copy(
     source: &Client,
     schema: &TableSchema,
@@ -105,16 +105,24 @@ pub async fn append_full_table_copy(
                 out.dml
                     .push(build_guarded_insert_for_no_pk(tid, &cols, &vals, desired));
             } else {
-                out.dml
-                    .push(format!("{};", build_insert_from_literals(tid, &cols, &vals)));
+                out.dml.push(format!(
+                    "{};",
+                    build_insert_from_literals(tid, &cols, &vals)
+                ));
             }
         } else {
             if idempotent {
-                out.dml
-                    .push(build_upsert_from_literals(tid, &cols, &vals, &schema.primary_key));
+                out.dml.push(build_upsert_from_literals(
+                    tid,
+                    &cols,
+                    &vals,
+                    &schema.primary_key,
+                ));
             } else {
-                out.dml
-                    .push(format!("{};", build_insert_from_literals(tid, &cols, &vals)));
+                out.dml.push(format!(
+                    "{};",
+                    build_insert_from_literals(tid, &cols, &vals)
+                ));
             }
         }
         ch.inserts += 1;
@@ -151,7 +159,11 @@ fn row_hash_sql(cols: &[String], tid: &TableId) -> String {
     )
 }
 
-fn build_literal_exprs(schema: &TableSchema, cols: &[String], tid: &TableId) -> Result<Vec<String>> {
+fn build_literal_exprs(
+    schema: &TableSchema,
+    cols: &[String],
+    tid: &TableId,
+) -> Result<Vec<String>> {
     let mut exprs = Vec::with_capacity(cols.len());
     for cname in cols {
         let ctype = schema
@@ -344,11 +356,11 @@ async fn multiset_diff_no_pk(
     }
 
     out.dml.push(format!(
-        "-- 表 {} 无主键：按物理行 (ctid) + 整行 md5 对齐；DELETE 使用子查询限定单行，INSERT 从源库拉取对应行。\n",
+        "-- 表 {} 无主键：按物理行 (ctid) + 整行 md5 对齐；DELETE 使用子查询限定单行，INSERT 从目标库拉取对应行。\n",
         tid.qualified()
     ));
 
-    // 目标库多出的重复行：按哈希 multiset 删除多余物理行
+    // 待迁移库多出的重复行：按哈希 multiset 删除多余物理行
     for (h, tgt_ctids) in &tgt_by_hash {
         let sc = src_counts.get(h).copied().unwrap_or(0);
         let tc = tgt_ctids.len() as i64;
@@ -368,7 +380,7 @@ async fn multiset_diff_no_pk(
         }
     }
 
-    // 源库多出的行：在目标库插入
+    // 目标库多出的行：在源库插入
     for (h, src_ctids) in &src_by_hash {
         let tc = tgt_counts.get(h).copied().unwrap_or(0);
         let sc = src_ctids.len() as i64;
@@ -389,8 +401,10 @@ async fn multiset_diff_no_pk(
                         desired_count,
                     ));
                 } else {
-                    out.dml
-                        .push(format!("{};", build_insert_from_literals(tid, write_cols, vals)));
+                    out.dml.push(format!(
+                        "{};",
+                        build_insert_from_literals(tid, write_cols, vals)
+                    ));
                 }
             }
         }

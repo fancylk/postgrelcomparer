@@ -1,6 +1,6 @@
 # postgrelcomparer
 
-使用 Rust 编写的 PostgreSQL 数据库对比工具：在**源库与目标库的 `server_version_num` 一致**的前提下，对比用户基表的结构与数据，生成可在目标库审阅执行的增量 **DDL**、**DML**，以及中文 **summary.txt**。
+使用 Rust 编写的 PostgreSQL 数据库对比工具：在**源库与目标库的 `server_version_num` 一致**的前提下，对比用户基表的结构与数据，生成可在**源库**审阅执行、使其对齐**目标库**状态的增量 **DDL**、**DML**，以及中文 **summary.txt**。
 
 ## 版本与兼容性
 
@@ -108,9 +108,15 @@ docker run --rm \
 
 在项目目录放置 `postgrelcomparer.toml`，或使用 `--config /path/to/file.toml`。文件中可写 `source_url`、`target_url`、`output_dir`，以及可选的 `tables`、**分维度**的 `[schema]` / `[data]`（各自 `include` / `exclude` 表名数组）。参见 `postgrelcomparer.toml.example`。
 
+**连接语义（重要）**
+
+- `source_url`：待迁移库（将执行生成 SQL）
+- `target_url`：目标状态库（作为对齐基准）
+- 生成物执行后，预期结果为：`source_url` 的结构和数据向 `target_url` 对齐
+
 **表名筛选（结构与数据可分别指定）**
 
-- **结构对比**与**数据对比**各自一套规则：在源库用户基表集合上，先按 **include**（若未指定则视为「全部」），再减去 **exclude**（排除法）。
+- **结构对比**与**数据对比**各自一套规则：在目标库用户基表集合上，先按 **include**（若未指定则视为「全部」），再减去 **exclude**（排除法）。
 - 顶层 **`tables`**：在未为该维度单独配置 `[schema].include` / `[data].include` 时，**同时**作为结构与数据的 include 列表。
 - 若配置文件中已写 `[schema].include` 或 `[data].include`，则顶层 `tables` **不再**合并到该维度的 include（仍可作为另一维度的默认值：例如只配了 `[schema].include` 时，`tables` 仍可作用于数据维度）。
 
@@ -158,8 +164,8 @@ cargo run --release -- --config ./my-config.toml
 
 输出（`summary.txt` 始终写入 `output_dir`）：
 
-- **结构 SQL**（`{prefix}_schema.sql` 或合并文件中的结构段）：`CREATE TABLE`、列级 `ALTER`、表/列 **COMMENT**；**主键列不一致**时会生成 `DROP CONSTRAINT`（若能在目标库解析到主键约束名）及按源库定义的 `ADD CONSTRAINT … PRIMARY KEY`；并包含**索引**、**CHECK 约束**、**外键**（靠后集中输出）、**用户触发器**、**序列 OWNED BY** 等
-- **数据 SQL**（`{prefix}_data.sql` 或合并文件中的数据段）：有主键：`INSERT`/`UPDATE`/`DELETE`（幂等模式下含 `ON CONFLICT` 等）；无主键：按 `ctid` + 行 `md5` multiset 对齐的 `DELETE` / 字面量 `INSERT`
+- **结构 SQL**（`{prefix}_schema.sql` 或合并文件中的结构段）：在**源库**执行，使其结构向目标库对齐；包含 `CREATE TABLE`、列级 `ALTER`、表/列 **COMMENT**、索引/约束/触发器/序列归属等
+- **数据 SQL**（`{prefix}_data.sql` 或合并文件中的数据段）：在**源库**执行，使其数据向目标库对齐；有主键使用 `INSERT`/`UPDATE`/`DELETE`（幂等模式含 `ON CONFLICT`），无主键走 `ctid` + 行 `md5` multiset 对齐
 - `summary.txt`：中文汇总（版本号、表结构变化描述、按表的增删改条数及对比模式说明）
 
 ## 集成测试（Docker Compose + PostgreSQL 15）
@@ -168,20 +174,20 @@ cargo run --release -- --config ./my-config.toml
 
 | 场景 | 说明 |
 |------|------|
-| 列增删改 | 目标缺列 `email`，源有 `NOT NULL DEFAULT` |
-| 主键表数据 | `parents`：更新、删除多余行、插入新行 |
-| 外键 + CHECK | `children`：增行、加 `CHECK` |
-| 索引 | 目标缺二级索引，源有 `CREATE INDEX` |
+| 列增删改 | 源缺列 `email`，目标有 `NOT NULL DEFAULT` |
+| 主键表数据 | `parents`：更新、删除多余行、插入目标新增行 |
+| 外键 + CHECK | `children`：按目标状态补齐行与 `CHECK` |
+| 索引 | 源缺二级索引，目标有 `CREATE INDEX` |
 | 无主键 multiset | `no_pk`：重复行 + 行数对齐（`DELETE`/`INSERT`） |
-| 触发器 | 目标缺 `BEFORE UPDATE` 触发器 |
+| 触发器 | 源缺 `BEFORE UPDATE` 触发器 |
 | serial / OWNED BY | `serial_t` 多一行 + 序列归属 |
-| 仅源存在的表 | `app.only_source`：`CREATE` + 全量 `INSERT` |
+| 仅目标存在的表 | `app.only_source`：`CREATE` + 全量 `INSERT` |
 
 ```bash
 ./scripts/e2e-docker.sh
 ```
 
-**幂等 SQL 端到端**（对生成物二次执行目标库、校验无漂移）：
+**幂等 SQL 端到端**（对生成物二次执行源库、校验无漂移）：
 
 ```bash
 ./scripts/e2e-docker-idempotent.sh
@@ -199,12 +205,12 @@ cargo run --release -- --config ./my-config.toml
 cargo test --test e2e_table_filters -- --ignored --nocapture
 ```
 
-依赖：本机 **Docker**、**psql**、**pg_dump**、已能 `cargo build --release`。脚本会在 `e2e/out` 生成对比结果，对目标执行 DDL/DML 后，用 **排序后的 `INSERT` 语句** 与源库做 diff 校验。
+依赖：本机 **Docker**、**psql**、**pg_dump**、已能 `cargo build --release`。脚本会在 `e2e/out` 生成对比结果，对源库执行 DDL/DML 后，用 **排序后的 `INSERT` 语句** 与目标库做 diff 校验。
 
 单元测试：`cargo test`（`tests/emit_tests.rs` 等）。
 
 ## 说明与限制
 
-- 数据对比默认覆盖**源库中全部用户基表**；`--tables` 可限定表集合（`schema.table` 或默认 `public` 下的表名）。
-- 无主键表使用物理 `ctid` 定位需删除的多余行；**重复执行同一批 DML 前应确保目标表未被 VACUUM FULL 等改写 ctid**，否则需重新生成。
+- 数据对比默认覆盖**目标库中全部用户基表**；`--tables` 可限定表集合（`schema.table` 或默认 `public` 下的表名）。
+- 无主键表使用物理 `ctid` 定位需删除的多余行；**重复执行同一批 DML 前应确保源表未被 VACUUM FULL 等改写 ctid**，否则需重新生成。
 - 跨类型 `ALTER ... TYPE ... USING` 等复杂场景可能需要人工复核。

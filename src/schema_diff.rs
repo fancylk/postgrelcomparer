@@ -32,40 +32,39 @@ pub fn diff_schemas(
     let mut fk_ddls: Vec<String> = Vec::new();
     let mut deferred_trigger_ddls: Vec<String> = Vec::new();
 
-    // 目标库多出的表：生成带注释的 DROP（默认注释掉，避免误删）
+    // 待迁移库多出的表：生成带注释的 DROP（默认注释掉，避免误删）
     for tid in target_tables.difference(source_tables) {
         let line = format!(
-            "-- 可选：目标库存在而源库不存在的表 {}（如需对齐为源库，请手工确认后取消注释下一行）\n-- DROP TABLE IF EXISTS {};\n",
+            "-- 可选：源库存在而目标库不存在的表 {}（如需对齐为目标库，请手工确认后取消注释下一行）\n-- DROP TABLE IF EXISTS {};\n",
             tid.qualified(),
             tid.qualified()
         );
         out.ddl.push(line);
         out.table_descriptions.push(format!(
-            "表 {}：仅存在于目标库（已生成注释掉的 DROP 提示）",
+            "表 {}：仅存在于源库（已生成注释掉的 DROP 提示）",
             tid.qualified()
         ));
     }
 
-    // 源库多出的表：CREATE
+    // 目标库多出的表：在源库 CREATE
     for tid in source_tables.difference(target_tables) {
         let s = source_schemas
             .get(tid)
             .ok_or_else(|| anyhow::anyhow!("缺少源表结构: {}", tid.qualified()))?;
         out.ddl.push(build_create_table(s, idempotent));
         let obj = source_objs.get(tid).cloned().unwrap_or_default();
-        let extra =
-            ddl_for_new_table_from_source(
-                tid,
-                &obj,
-                &mut fk_ddls,
-                &mut deferred_trigger_ddls,
-                idempotent,
-            );
+        let extra = ddl_for_new_table_from_source(
+            tid,
+            &obj,
+            &mut fk_ddls,
+            &mut deferred_trigger_ddls,
+            idempotent,
+        );
         if !extra.is_empty() {
             out.ddl.push(extra.join("\n"));
         }
         out.table_descriptions.push(format!(
-            "表 {}：新增表（目标库将执行 CREATE 及索引/约束/触发器等）",
+            "表 {}：新增表（源库将执行 CREATE 及索引/约束/触发器等）",
             tid.qualified()
         ));
     }

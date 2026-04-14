@@ -18,4 +18,3 @@ fn e2e_idempotent_via_shell() {
         status.code()
     );
 }
-

@@ -66,10 +66,7 @@ fn cmp_version(a: &[u32; 4], b: &[u32; 4]) -> std::cmp::Ordering {
     a.cmp(b)
 }
 
-fn walk_latest_sql_file(
-    dir: &Path,
-    best: &mut Option<(PathBuf, [u32; 4])>,
-) -> Result<()> {
+fn walk_latest_sql_file(dir: &Path, best: &mut Option<(PathBuf, [u32; 4])>) -> Result<()> {
     for ent in std::fs::read_dir(dir).with_context(|| format!("读取目录失败: {:?}", dir))? {
         let ent = ent?;
         let p = ent.path();
@@ -124,6 +121,9 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
         .await
         .with_context(|| format!("创建输出目录失败: {:?}", args.output_dir))?;
 
+    // 语义约定：
+    // - source_url: 待迁移库（将执行生成 SQL）
+    // - target_url: 目标状态库（作为对齐基准）
     let source = connect(&args.source_url).await?;
     let target = connect(&args.target_url).await?;
 
@@ -138,6 +138,7 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
         ));
     }
 
+    // 表筛选集合以目标状态库为基准（即期望最终形态）
     let source_ids: BTreeSet<TableId> = list_user_base_tables(&source).await?.into_iter().collect();
     let target_ids: BTreeSet<TableId> = list_user_base_tables(&target).await?.into_iter().collect();
 
@@ -145,20 +146,27 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
         args.compare_content,
         CompareContent::Schema | CompareContent::Both
     ) {
-        args.schema_filter.apply(&source_ids)?
+        args.schema_filter.apply(&target_ids)?
     } else {
         BTreeSet::new()
     };
-    let data_set = if matches!(args.compare_content, CompareContent::Data | CompareContent::Both) {
-        args.data_filter.apply(&source_ids)?
+    let data_set = if matches!(
+        args.compare_content,
+        CompareContent::Data | CompareContent::Both
+    ) {
+        args.data_filter.apply(&target_ids)?
     } else {
         BTreeSet::new()
     };
 
     if schema_set.is_empty() && data_set.is_empty() {
         let msg = match args.compare_content {
-            CompareContent::Schema => "结构对比的表集合为空，请检查 include / exclude / --schema-tables 配置",
-            CompareContent::Data => "数据对比的表集合为空，请检查 include / exclude / --data-tables 配置",
+            CompareContent::Schema => {
+                "结构对比的表集合为空，请检查 include / exclude / --schema-tables 配置"
+            }
+            CompareContent::Data => {
+                "数据对比的表集合为空，请检查 include / exclude / --data-tables 配置"
+            }
             CompareContent::Both => {
                 "结构对比与数据对比的表集合均为空，请检查 include / exclude / --tables 配置"
             }
@@ -171,7 +179,7 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
     let source_tables_for_schema = schema_set.clone();
     let target_tables_for_schema: BTreeSet<TableId> = schema_set
         .iter()
-        .filter(|id| target_ids.contains(*id))
+        .filter(|id| source_ids.contains(*id))
         .cloned()
         .collect();
 
@@ -179,18 +187,18 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
     let mut target_schemas: BTreeMap<TableId, TableSchema> = BTreeMap::new();
 
     for id in &load_ids {
-        source_schemas.insert(id.clone(), fetch_table_schema(&source, id).await?);
-        if target_ids.contains(id) {
-            target_schemas.insert(id.clone(), fetch_table_schema(&target, id).await?);
+        source_schemas.insert(id.clone(), fetch_table_schema(&target, id).await?);
+        if source_ids.contains(id) {
+            target_schemas.insert(id.clone(), fetch_table_schema(&source, id).await?);
         }
     }
 
     let mut source_objs: BTreeMap<TableId, RelationObjects> = BTreeMap::new();
     let mut target_objs: BTreeMap<TableId, RelationObjects> = BTreeMap::new();
     for id in &schema_set {
-        source_objs.insert(id.clone(), fetch_relation_objects(&source, id).await?);
-        if target_ids.contains(id) {
-            target_objs.insert(id.clone(), fetch_relation_objects(&target, id).await?);
+        source_objs.insert(id.clone(), fetch_relation_objects(&target, id).await?);
+        if source_ids.contains(id) {
+            target_objs.insert(id.clone(), fetch_relation_objects(&source, id).await?);
         }
     }
 
@@ -213,20 +221,21 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
     for id in &data_set {
         let s = source_schemas
             .get(id)
-            .ok_or_else(|| anyhow!("内部错误：缺少源表结构 {}", id.qualified()))?;
-        if !target_ids.contains(id) {
-            append_full_table_copy(&source, s, args.idempotent, &mut data_out).await?;
+            .ok_or_else(|| anyhow!("内部错误：缺少目标表结构 {}", id.qualified()))?;
+        if !source_ids.contains(id) {
+            // 待迁移库缺表时，从目标状态库拉全量字面量插入到待迁移库
+            append_full_table_copy(&target, s, args.idempotent, &mut data_out).await?;
             continue;
         }
         let t = target_schemas
             .get(id)
-            .ok_or_else(|| anyhow!("内部错误：缺少目标表结构 {}", id.qualified()))?;
+            .ok_or_else(|| anyhow!("内部错误：缺少源表结构 {}", id.qualified()))?;
         let assume_post_schema_alignment = schema_set.contains(id);
         let mut part = diff_table_data(
-            &source,
             &target,
-            s,
+            &source,
             t,
+            s,
             assume_post_schema_alignment,
             args.idempotent,
         )
@@ -276,6 +285,7 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
         "幂等 SQL: {}",
         if args.idempotent { "启用" } else { "关闭" }
     ));
+    extra_summary.push("执行方向: 在源库执行 SQL，使其对齐目标库状态".to_string());
     extra_summary.push("结构对比表筛选:".to_string());
     extra_summary.extend(filter_lines("结构", &args.schema_filter));
     extra_summary.push("数据对比表筛选:".to_string());
@@ -304,12 +314,12 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
     }
 
     let ddl_sql = format!(
-        "-- 由 postgrelcomparer 生成；请在目标库审阅后执行。\n-- 源与目标 PostgreSQL server_version_num 已校验一致: {}\n\n{}",
+        "-- 由 postgrelcomparer 生成；请在源库审阅后执行（使源库对齐目标库状态）。\n-- 源与目标 PostgreSQL server_version_num 已校验一致: {}\n\n{}",
         src_info.version_num,
         schema.ddl.join("\n\n")
     );
     let dml_sql = format!(
-        "-- 由 postgrelcomparer 生成；请在目标库审阅执行。\n\n{}",
+        "-- 由 postgrelcomparer 生成；请在源库审阅执行（使源库对齐目标库状态）。\n\n{}",
         data_out.dml.join("\n")
     );
 
@@ -342,43 +352,45 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
         sql_output_paths.push(out_path);
     } else {
         match args.compare_content {
-        CompareContent::Schema => {
-            let path = args.output_dir.join(format!("{}.sql", args.output_prefix));
-            fs::write(&path, ddl_sql)
-                .await
-                .with_context(|| format!("写入 {:?}", path))?;
-            sql_output_paths.push(path);
-        }
-        CompareContent::Data => {
-            let path = args.output_dir.join(format!("{}.sql", args.output_prefix));
-            fs::write(&path, dml_sql)
-                .await
-                .with_context(|| format!("写入 {:?}", path))?;
-            sql_output_paths.push(path);
-        }
-        CompareContent::Both => match args.sql_output_mode {
-            SqlOutputMode::Split => {
-                let ddl_path = args
-                    .output_dir
-                    .join(format!("{}_schema.sql", args.output_prefix));
-                let dml_path = args.output_dir.join(format!("{}_data.sql", args.output_prefix));
-                fs::write(&ddl_path, ddl_sql)
+            CompareContent::Schema => {
+                let path = args.output_dir.join(format!("{}.sql", args.output_prefix));
+                fs::write(&path, ddl_sql)
                     .await
-                    .with_context(|| format!("写入 {:?}", ddl_path))?;
-                fs::write(&dml_path, dml_sql)
-                    .await
-                    .with_context(|| format!("写入 {:?}", dml_path))?;
-                sql_output_paths.push(ddl_path);
-                sql_output_paths.push(dml_path);
+                    .with_context(|| format!("写入 {:?}", path))?;
+                sql_output_paths.push(path);
             }
-            SqlOutputMode::Merged => {
-                let merged = args.output_dir.join(format!("{}.sql", args.output_prefix));
-                fs::write(&merged, format!("{ddl_sql}\n\n{dml_sql}\n"))
+            CompareContent::Data => {
+                let path = args.output_dir.join(format!("{}.sql", args.output_prefix));
+                fs::write(&path, dml_sql)
                     .await
-                    .with_context(|| format!("写入 {:?}", merged))?;
-                sql_output_paths.push(merged);
+                    .with_context(|| format!("写入 {:?}", path))?;
+                sql_output_paths.push(path);
             }
-        },
+            CompareContent::Both => match args.sql_output_mode {
+                SqlOutputMode::Split => {
+                    let ddl_path = args
+                        .output_dir
+                        .join(format!("{}_schema.sql", args.output_prefix));
+                    let dml_path = args
+                        .output_dir
+                        .join(format!("{}_data.sql", args.output_prefix));
+                    fs::write(&ddl_path, ddl_sql)
+                        .await
+                        .with_context(|| format!("写入 {:?}", ddl_path))?;
+                    fs::write(&dml_path, dml_sql)
+                        .await
+                        .with_context(|| format!("写入 {:?}", dml_path))?;
+                    sql_output_paths.push(ddl_path);
+                    sql_output_paths.push(dml_path);
+                }
+                SqlOutputMode::Merged => {
+                    let merged = args.output_dir.join(format!("{}.sql", args.output_prefix));
+                    fs::write(&merged, format!("{ddl_sql}\n\n{dml_sql}\n"))
+                        .await
+                        .with_context(|| format!("写入 {:?}", merged))?;
+                    sql_output_paths.push(merged);
+                }
+            },
         };
     }
 

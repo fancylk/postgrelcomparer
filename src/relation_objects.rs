@@ -199,9 +199,15 @@ fn quote_ident_split_qualified(ident: &str) -> Result<String> {
 fn create_index_if_not_exists_stmt(def: &str) -> String {
     let lower = def.to_ascii_lowercase();
     if lower.starts_with("create unique index ") {
-        format!("CREATE UNIQUE INDEX IF NOT EXISTS {}", &def["CREATE UNIQUE INDEX ".len()..])
+        format!(
+            "CREATE UNIQUE INDEX IF NOT EXISTS {}",
+            &def["CREATE UNIQUE INDEX ".len()..]
+        )
     } else if lower.starts_with("create index ") {
-        format!("CREATE INDEX IF NOT EXISTS {}", &def["CREATE INDEX ".len()..])
+        format!(
+            "CREATE INDEX IF NOT EXISTS {}",
+            &def["CREATE INDEX ".len()..]
+        )
     } else {
         def.to_string()
     }
@@ -273,7 +279,11 @@ pub fn ddl_for_new_table_from_source(
         lines.push(s.clone());
     }
     if let Some(c) = &src.table_comment {
-        lines.push(format!("COMMENT ON TABLE {} IS {};", tid.qualified(), quote_literal(c)));
+        lines.push(format!(
+            "COMMENT ON TABLE {} IS {};",
+            tid.qualified(),
+            quote_literal(c)
+        ));
     }
     for (col, comment) in &src.column_comments {
         if let Some(c) = comment {
@@ -496,7 +506,11 @@ pub fn diff_relation_objects_for_shared_table(
 
     if src.table_comment != tgt.table_comment {
         let stmt = match &src.table_comment {
-            Some(c) => format!("COMMENT ON TABLE {} IS {};", tid.qualified(), quote_literal(c)),
+            Some(c) => format!(
+                "COMMENT ON TABLE {} IS {};",
+                tid.qualified(),
+                quote_literal(c)
+            ),
             None => format!("COMMENT ON TABLE {} IS NULL;", tid.qualified()),
         };
         lines.push(stmt);
@@ -549,8 +563,7 @@ mod tests {
         let s1 = create_index_if_not_exists_stmt("CREATE INDEX idx_a ON public.t (a)");
         assert_eq!(s1, "CREATE INDEX IF NOT EXISTS idx_a ON public.t (a)");
 
-        let s2 =
-            create_index_if_not_exists_stmt("CREATE UNIQUE INDEX idx_u ON public.t (a, b)");
+        let s2 = create_index_if_not_exists_stmt("CREATE UNIQUE INDEX idx_u ON public.t (a, b)");
         assert_eq!(
             s2,
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_u ON public.t (a, b)"
@@ -562,7 +575,8 @@ mod tests {
         let sql = add_constraint_if_not_exists_stmt(&tid(), "demo_chk", "CHECK (a > 0)");
         assert!(sql.contains("IF NOT EXISTS"));
         assert!(sql.contains("c.conname = 'demo_chk'"));
-        assert!(sql.contains("ALTER TABLE \"public\".\"demo\" ADD CONSTRAINT \"demo_chk\" CHECK (a > 0)"));
+        assert!(sql
+            .contains("ALTER TABLE \"public\".\"demo\" ADD CONSTRAINT \"demo_chk\" CHECK (a > 0)"));
     }
 
     #[test]
@@ -590,7 +604,11 @@ mod tests {
         let mut trg = Vec::new();
         let lines =
             diff_relation_objects_for_shared_table(&tid(), &src, &tgt, &mut fk, &mut trg, true);
-        assert!(lines.iter().any(|l| l.contains("COMMENT ON TABLE \"public\".\"demo\" IS 'new comment';")));
-        assert!(lines.iter().any(|l| l.contains("COMMENT ON COLUMN \"public\".\"demo\".\"c1\" IS 'cc';")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("COMMENT ON TABLE \"public\".\"demo\" IS 'new comment';")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("COMMENT ON COLUMN \"public\".\"demo\".\"c1\" IS 'cc';")));
     }
 }

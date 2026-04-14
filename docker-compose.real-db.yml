@@ -1,0 +1,34 @@
+# 真实库对比示例：合并 SQL + 在 Flyway migration 树中按最新 V 版本递增生成的单文件
+#
+# 用法（项目根目录）：
+#   docker compose -f docker-compose.real-db.yml build
+#   mkdir -p out-real-docker
+#   docker compose -f docker-compose.real-db.yml run --rm real-db-compare
+#
+# 覆盖连接串或 Flyway 根目录（可选）：
+#   export REAL_DB_SOURCE_URL='postgres://...'
+#   export REAL_DB_TARGET_URL='postgres://...'
+#   export REAL_DB_FLYWAY_ROOT='/你的路径/flyway/migration'
+#   docker compose -f docker-compose.real-db.yml run --rm real-db-compare
+#
+# 使用本机网络模式（network_mode: host）后，容器可直接访问 localhost:5433。
+
+services:
+  real-db-compare:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: postgrelcomparer:local
+    network_mode: host
+    working_dir: /work
+    volumes:
+      - ./config/postgrelcomparer.real-db.docker.toml:/work/config/postgrelcomparer.real-db.docker.toml:ro
+      # 默认：airedge-dqa 后端 Flyway 目录（与历史 summary 中「迁移根目录」一致，可按需改 REAL_DB_FLYWAY_ROOT）
+      - ${REAL_DB_FLYWAY_ROOT:-/Users/taoge/Documents/IDEAProjects/airedge-dqa/airedge-backend-2.1/upgrade/src/main/resources/flyway/migration}:/work/flyway/migration
+      - ./out-real-docker:/work/out
+    environment:
+      OUTPUT_DIR: /work/out
+      # 默认：源 3.0.2final → 目标 3.0.3final（localhost:5433 / postgres:postgres，与 Spring JDBC 配置对应）
+      SOURCE_URL: ${REAL_DB_SOURCE_URL:-postgres://postgres:postgres@localhost:5433/3.0.2final}
+      TARGET_URL: ${REAL_DB_TARGET_URL:-postgres://postgres:postgres@localhost:5433/3.0.3final}
+    command: ["--config", "/work/config/postgrelcomparer.real-db.docker.toml"]
