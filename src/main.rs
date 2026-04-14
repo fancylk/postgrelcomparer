@@ -147,6 +147,27 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
         .migration_suffix
         .or_else(|| file.as_ref().and_then(|f| f.migration_suffix.clone()))
         .unwrap_or_else(|| "__upgradesql.sql".to_string());
+    let migration_repeatable = args
+        .migration_repeatable
+        .or_else(|| file.as_ref().and_then(|f| f.migration_repeatable))
+        .unwrap_or(false);
+    let migration_repeatable_name = args
+        .migration_repeatable_name
+        .or_else(|| {
+            file.as_ref()
+                .and_then(|f| f.migration_repeatable_name.clone())
+        })
+        .unwrap_or_else(|| "feature_override".to_string());
+    let migration_repeatable_suffix = args
+        .migration_repeatable_suffix
+        .or_else(|| {
+            file.as_ref()
+                .and_then(|f| f.migration_repeatable_suffix.clone())
+        })
+        .unwrap_or_else(|| "deploysql".to_string());
+    let migration_repeatable_dir = args
+        .migration_repeatable_dir
+        .or_else(|| file.as_ref().and_then(|f| f.migration_repeatable_dir.clone()));
     let idempotent = args
         .idempotent
         .or_else(|| file.as_ref().and_then(|f| f.idempotent))
@@ -164,6 +185,10 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
         migration_naming,
         migration_root_dir,
         migration_suffix,
+        migration_repeatable,
+        migration_repeatable_name,
+        migration_repeatable_suffix,
+        migration_repeatable_dir,
         idempotent,
     })
 }

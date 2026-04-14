@@ -31,6 +31,10 @@ pub struct FileConfig {
     pub migration_naming: Option<bool>,
     pub migration_root_dir: Option<std::path::PathBuf>,
     pub migration_suffix: Option<String>,
+    pub migration_repeatable: Option<bool>,
+    pub migration_repeatable_name: Option<String>,
+    pub migration_repeatable_suffix: Option<String>,
+    pub migration_repeatable_dir: Option<std::path::PathBuf>,
     pub idempotent: Option<bool>,
 }
 

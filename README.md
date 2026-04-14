@@ -35,6 +35,52 @@ docker compose build
 
 多阶段构建基于 **`rust:1.83-bookworm`**，与仓库 `Cargo.lock` / MSRV 说明一致；构建上下文由根目录 **`.dockerignore`** 精简（不发送本地 `target/`、`out/` 等）。
 
+### 使用 Docker Hub 已发布镜像
+
+若不在本地构建，可直接拉取并运行（仓库：`fancylk/postgrelcomparer`）：
+
+```bash
+docker pull fancylk/postgrelcomparer:distroless
+```
+
+基于真实库参数的示例（`migration-repeatable=true` + `both+merged`，默认输出到 `$flyway根目录/migration/projectupdates`，默认后缀 `deploysql`）：
+
+```bash
+docker run --rm \
+  -v "$(pwd)/out:/work/out" \
+  -v "/Users/taoge/Documents/IDEAProjects/airedge-dqa/airedge-backend-2.1/upgrade/src/main/resources/flyway:/flyway" \
+  -w /work \
+  fancylk/postgrelcomparer:distroless \
+  --source-url "postgres://postgres:postgres@host.docker.internal:5433/3.0.2final" \
+  --target-url "postgres://postgres:postgres@host.docker.internal:5433/3.0.3final" \
+  --output-dir /work/out \
+  --compare-content both \
+  --sql-output-mode merged \
+  --migration-repeatable true \
+  --migration-repeatable-name compare_302_to_303final \
+  --migration-root-dir /flyway/migration/versionupdates.v3.0
+```
+
+自定义可重复迁移目录与后缀示例：
+
+```bash
+docker run --rm \
+  -v "$(pwd)/out:/work/out" \
+  -v "/Users/taoge/Documents/IDEAProjects/airedge-dqa/airedge-backend-2.1/upgrade/src/main/resources/flyway:/flyway" \
+  -w /work \
+  fancylk/postgrelcomparer:distroless \
+  --source-url "postgres://postgres:postgres@host.docker.internal:5433/3.0.2final" \
+  --target-url "postgres://postgres:postgres@host.docker.internal:5433/3.0.3final" \
+  --output-dir /work/out \
+  --compare-content both \
+  --sql-output-mode merged \
+  --migration-repeatable true \
+  --migration-repeatable-name compare_302_to_303final \
+  --migration-repeatable-suffix dqasql \
+  --migration-repeatable-dir /flyway/migration/projectupdates_custom \
+  --migration-root-dir /flyway
+```
+
 ### 使用 docker compose（推荐）
 
 仓库根目录 **`docker-compose.yml`** 为完整示例：构建镜像 `postgrelcomparer:local`、挂载 `./out` 与 `postgrelcomparer.toml`。
@@ -62,7 +108,7 @@ docker compose run --rm \
   postgrelcomparer
 ```
 
-容器内支持的环境变量包括：`SOURCE_URL`、`TARGET_URL`、`OUTPUT_DIR`、`COMPARE_CONTENT`（`schema` / `data` / `both`）、`SQL_OUTPUT_MODE`（`split` / `merged`）、`OUTPUT_PREFIX`、`IDEMPOTENT`（`true` / `false`）。配置文件与 CLI 参数仍可覆盖上述默认值。
+容器内支持的环境变量包括：`SOURCE_URL`、`TARGET_URL`、`OUTPUT_DIR`、`COMPARE_CONTENT`（`schema` / `data` / `both`）、`SQL_OUTPUT_MODE`（`split` / `merged`）、`OUTPUT_PREFIX`、`IDEMPOTENT`（`true` / `false`）、`MIGRATION_REPEATABLE`（`true` / `false`）、`MIGRATION_REPEATABLE_NAME`、`MIGRATION_REPEATABLE_SUFFIX`、`MIGRATION_REPEATABLE_DIR`。配置文件与 CLI 参数仍可覆盖上述默认值。
 
 **仅环境变量、不用配置文件**时：
 
@@ -104,6 +150,41 @@ docker run --rm \
 
 ## 用法
 
+### 参数总览（完整）
+
+下表覆盖当前版本全部 CLI 参数（与 `postgrelcomparer --help` 一致）：
+
+| 参数 | 类型 / 取值 | 默认值 | 环境变量 | 含义 |
+|------|---|---|---|---|
+| `-c, --config <PATH>` | 路径 | 若当前目录存在 `postgrelcomparer.toml` 则自动加载；否则不加载配置文件 | 无 | 指定 TOML 配置文件 |
+| `--source-url <SOURCE_URL>` | PostgreSQL 连接串 | 必填（未提供则报错） | `SOURCE_URL` | 源库（待迁移库，生成 SQL 最终在该库执行） |
+| `--target-url <TARGET_URL>` | PostgreSQL 连接串 | 必填（未提供则报错） | `TARGET_URL` | 目标库（目标状态基准） |
+| `--output-dir <OUTPUT_DIR>` | 路径 | `./out` | `OUTPUT_DIR` | 输出目录（始终写入 `summary.txt` 与 SQL） |
+| `--tables <TABLES>...` | 逗号分隔表名（`schema.table` / `table`） | 全部用户基表 | 无 | 顶层 include；同时作用于结构/数据（除非对应维度另设 `--schema-tables` / `--data-tables`） |
+| `--schema-tables <SCHEMA_TABLES>...` | 逗号分隔表名 | 结构维度默认全部用户基表 | 无 | 结构对比 include（优先于 `--tables`） |
+| `--schema-exclude-tables <SCHEMA_EXCLUDE_TABLES>...` | 逗号分隔表名 | 空 | 无 | 结构对比 exclude（在 include 结果上继续排除） |
+| `--data-tables <DATA_TABLES>...` | 逗号分隔表名 | 数据维度默认全部用户基表 | 无 | 数据对比 include（优先于 `--tables`） |
+| `--data-exclude-tables <DATA_EXCLUDE_TABLES>...` | 逗号分隔表名 | 空 | 无 | 数据对比 exclude |
+| `--compare-content <COMPARE_CONTENT>` | `schema` / `data` / `both` | `both` | `COMPARE_CONTENT` | 选择对比维度（仅结构 / 仅数据 / 结构+数据） |
+| `--sql-output-mode <SQL_OUTPUT_MODE>` | `split` / `merged` | `split` | `SQL_OUTPUT_MODE` | 当 `compare-content=both` 时控制 SQL 输出为双文件或单文件 |
+| `--output-prefix <OUTPUT_PREFIX>` | 字符串 | `incremental` | `OUTPUT_PREFIX` | SQL 输出文件前缀（后缀固定 `.sql`） |
+| `--migration-naming` | 布尔开关（出现即启用） | `false` | 无 | 启用版本化命名输出（`Vx.y.z__*.sql` 递增） |
+| `--migration-root-dir <MIGRATION_ROOT_DIR>` | 路径 | 未设置时回落到 `output_dir` | 无 | 迁移根目录（用于扫描 `Vx.y.z[.w]__*.sql`；`migration-repeatable` 未显式指定目录时据此推导 Flyway 根） |
+| `--migration-suffix <MIGRATION_SUFFIX>` | 字符串 | `__upgradesql.sql` | 无 | 版本化命名输出的文件后缀（仅 `migration-naming` 生效） |
+| `--migration-repeatable <MIGRATION_REPEATABLE>` | `true` / `false` | `false` | `MIGRATION_REPEATABLE` | 启用 Flyway 可重复迁移输出（`R__NNN_<name>_<suffix>.sql`，`NNN` 从 `000` 递增） |
+| `--migration-repeatable-name <MIGRATION_REPEATABLE_NAME>` | 字符串（不含路径分隔符） | `feature_override` | `MIGRATION_REPEATABLE_NAME` | 可重复迁移名描述（生成 `R__NNN_<name>_<suffix>.sql` 中 `<name>` 部分） |
+| `--migration-repeatable-suffix <MIGRATION_REPEATABLE_SUFFIX>` | 字符串（不含 `.sql`） | `deploysql` | `MIGRATION_REPEATABLE_SUFFIX` | 可重复迁移名后缀（生成 `R__NNN_<name>_<suffix>.sql` 中 `<suffix>` 部分） |
+| `--migration-repeatable-dir <MIGRATION_REPEATABLE_DIR>` | 路径 | `$flyway根目录/migration/projectupdates` | `MIGRATION_REPEATABLE_DIR` | 可重复迁移输出目录；可显式覆盖默认目录 |
+| `--idempotent <IDEMPOTENT>` | `true` / `false` | `true` | `IDEMPOTENT` | 是否生成幂等 SQL（`IF NOT EXISTS`、`ON CONFLICT` 等） |
+| `-h, --help` | 开关 | 无 | 无 | 打印帮助 |
+| `-V, --version` | 开关 | 无 | 无 | 打印版本 |
+
+参数约束与优先级：
+
+- 优先级：`CLI > 环境变量 > 配置文件 > 默认值`。
+- `--migration-naming` 与 `--migration-repeatable` 不能同时启用。
+- 启用 `--migration-naming` 或 `--migration-repeatable` 时，不支持 `compare-content=both` 且 `sql-output-mode=split`，请改为 `merged` 或仅 `schema`/`data`。
+
 ### 配置文件（推荐）
 
 在项目目录放置 `postgrelcomparer.toml`，或使用 `--config /path/to/file.toml`。文件中可写 `source_url`、`target_url`、`output_dir`，以及可选的 `tables`、**分维度**的 `[schema]` / `[data]`（各自 `include` / `exclude` 表名数组）。参见 `postgrelcomparer.toml.example`。
@@ -132,7 +213,20 @@ docker run --rm \
 - `both` + `merged`：`{prefix}.sql`（结构 + 数据合并）
 - 仅 `schema` 或仅 `data`：`{prefix}.sql` 单文件
 
-**迁移目录命名**：`--migration-naming` 在迁移根目录（`--migration-root-dir`，默认与 `output_dir` 相同）下查找最新 `Vx.y.z[.w]__*.sql`，在同目录生成下一版文件名（后缀默认 `__upgradesql.sql`，可由 `--migration-suffix` 配置）。**启用迁移命名时，`both` 不支持 `split`**，需使用 `merged` 或仅对比结构/数据。
+**迁移目录命名（版本化 V）**：`--migration-naming` 在迁移根目录（`--migration-root-dir`，默认与 `output_dir` 相同）下查找最新 `Vx.y.z[.w]__*.sql`，在同目录生成下一版文件名（后缀默认 `__upgradesql.sql`，可由 `--migration-suffix` 配置）。**启用迁移命名时，`both` 不支持 `split`**，需使用 `merged` 或仅对比结构/数据。
+
+**Flyway 可重复迁移（R）**：`--migration-repeatable` 会生成 `R__NNN_<name>_<suffix>.sql`（`<name>` 默认 `feature_override`，由 `--migration-repeatable-name` 配置；`<suffix>` 默认 `deploysql`，由 `--migration-repeatable-suffix` 配置）。输出目录默认是 `$flyway根目录/migration/projectupdates`，可通过 `--migration-repeatable-dir` 覆盖。`NNN` 从 `000` 开始，按该目录中已有 `R__NNN_*.sql` 的最大编号递增。
+
+`$flyway根目录` 的推导：若你把 `--migration-root-dir` 传成了 `.../flyway/migration` 或 `.../flyway/migration/versionupdates.v3.0`，程序会自动回溯识别为 `.../flyway`，然后默认输出到 `.../flyway/migration/projectupdates`。
+
+文件头会自动写入：
+
+```sql
+-- R__000_feature_override_deploysql.sql
+-- ${flyway:timestamp}
+```
+
+这样每次 `flyway migrate` 在执行完所有待执行 `V` 后，会按 Flyway 规则重新检查并执行 `R`；包含 `${flyway:timestamp}` 可确保该 R 在每次 migrate 时触发重跑。`migration_naming` 与 `migration_repeatable` 二选一，且 `migration_repeatable` 同样不支持 `both+split`。
 
 **幂等 SQL**：`--idempotent` 默认 **开启**（生成 `IF NOT EXISTS`、`ON CONFLICT`、条件 `UPDATE` 等）；`--idempotent false` 可显著减小 SQL 体积，适合一次性执行场景。
 

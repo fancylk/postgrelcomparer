@@ -84,6 +84,22 @@ pub struct Args {
     #[arg(long)]
     pub migration_suffix: Option<String>,
 
+    /// 启用 Flyway 可重复迁移输出（R__NNN_<name>_<suffix>.sql；NNN 从 000 递增）
+    #[arg(long, env = "MIGRATION_REPEATABLE")]
+    pub migration_repeatable: Option<bool>,
+
+    /// 可重复迁移文件名描述（不含前缀/后缀），例如 compare_302_to_303final -> R__000_compare_302_to_303final_deploysql.sql
+    #[arg(long, env = "MIGRATION_REPEATABLE_NAME")]
+    pub migration_repeatable_name: Option<String>,
+
+    /// 可重复迁移文件名后缀（不含 .sql），例如 deploysql -> R__000_<name>_deploysql.sql（默认 deploysql）
+    #[arg(long, env = "MIGRATION_REPEATABLE_SUFFIX")]
+    pub migration_repeatable_suffix: Option<String>,
+
+    /// 可重复迁移输出目录；未设置时使用 $flyway根目录/migration/projectupdates
+    #[arg(long, env = "MIGRATION_REPEATABLE_DIR")]
+    pub migration_repeatable_dir: Option<PathBuf>,
+
     /// 是否生成幂等 SQL（默认 true）
     #[arg(long, env = "IDEMPOTENT")]
     pub idempotent: Option<bool>,
@@ -103,5 +119,9 @@ pub struct ResolvedArgs {
     pub migration_naming: bool,
     pub migration_root_dir: Option<PathBuf>,
     pub migration_suffix: String,
+    pub migration_repeatable: bool,
+    pub migration_repeatable_name: String,
+    pub migration_repeatable_suffix: String,
+    pub migration_repeatable_dir: Option<PathBuf>,
     pub idempotent: bool,
 }

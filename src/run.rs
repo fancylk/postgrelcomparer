@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use tokio::fs;
@@ -114,6 +114,108 @@ fn resolve_migration_named_path(root: &Path, suffix: &str) -> Result<PathBuf> {
         .parent()
         .ok_or_else(|| anyhow!("无法确定最新文件所在目录: {:?}", latest_path))?;
     Ok(parent.join(file_name))
+}
+
+fn normalize_repeatable_segment(value: &str, field_name: &str) -> Result<String> {
+    let normalized = value.trim().replace(' ', "_");
+    if normalized.is_empty() {
+        return Err(anyhow!("{field_name} 不能为空"));
+    }
+    if normalized.contains('/') || normalized.contains('\\') {
+        return Err(anyhow!(
+            "{field_name} 不能包含路径分隔符: {}",
+            value
+        ));
+    }
+    Ok(normalized)
+}
+
+fn normalize_repeatable_name(name: &str) -> Result<String> {
+    normalize_repeatable_segment(name, "migration_repeatable_name")
+}
+
+fn normalize_repeatable_suffix(suffix: &str) -> Result<String> {
+    normalize_repeatable_segment(suffix, "migration_repeatable_suffix")
+}
+
+fn parse_repeatable_seq_from_file_name(name: &str) -> Option<u32> {
+    if !name.starts_with("R__") || !name.ends_with(".sql") {
+        return None;
+    }
+    let body = &name[3..name.len() - 4];
+    let (seq_text, _desc) = body.split_once('_')?;
+    if seq_text.is_empty() || !seq_text.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if _desc.is_empty() {
+        return None;
+    }
+    seq_text.parse::<u32>().ok()
+}
+
+fn next_repeatable_seq(dir: &Path) -> Result<u32> {
+    let mut max_seq: Option<u32> = None;
+    for ent in std::fs::read_dir(dir).with_context(|| format!("读取目录失败: {:?}", dir))? {
+        let ent = ent?;
+        if !ent.file_type()?.is_file() {
+            continue;
+        }
+        let Some(name) = ent.file_name().to_str().map(|s| s.to_string()) else {
+            continue;
+        };
+        let Some(seq) = parse_repeatable_seq_from_file_name(&name) else {
+            continue;
+        };
+        max_seq = Some(match max_seq {
+            Some(v) => v.max(seq),
+            None => seq,
+        });
+    }
+    Ok(max_seq.map_or(0, |v| v.saturating_add(1)))
+}
+
+fn derive_flyway_root_from_migration_root(migration_root: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in migration_root.components() {
+        match comp {
+            Component::Normal(name) if name == "migration" => return out,
+            _ => out.push(comp.as_os_str()),
+        }
+    }
+    migration_root.to_path_buf()
+}
+
+fn resolve_repeatable_named_path(
+    root: &Path,
+    repeatable_dir: Option<&Path>,
+    repeatable_name: &str,
+    repeatable_suffix: &str,
+) -> Result<PathBuf> {
+    let mut best: Option<(PathBuf, [u32; 4])> = None;
+    walk_latest_sql_file(root, &mut best)?;
+    best.ok_or_else(|| {
+        anyhow!(
+            "在迁移根目录 {:?} 下未发现符合 Vx.y.z[.w]__*.sql 的历史文件",
+            root
+        )
+    })?;
+
+    let output_dir = if let Some(dir) = repeatable_dir {
+        dir.to_path_buf()
+    } else {
+        let flyway_root = derive_flyway_root_from_migration_root(root);
+        flyway_root.join("migration").join("projectupdates")
+    };
+    std::fs::create_dir_all(&output_dir)
+        .with_context(|| format!("创建可重复迁移目录失败: {:?}", output_dir))?;
+
+    let normalized = normalize_repeatable_name(repeatable_name)?;
+    let normalized_suffix = normalize_repeatable_suffix(repeatable_suffix)?;
+    let seq = next_repeatable_seq(&output_dir)?;
+    Ok(output_dir.join(format!(
+        "R__{:03}_{}_{}.sql",
+        seq, normalized, normalized_suffix
+    )))
 }
 
 pub async fn run(args: ResolvedArgs) -> Result<()> {
@@ -271,7 +373,15 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
             "关闭"
         }
     ));
-    if args.migration_naming {
+    extra_summary.push(format!(
+        "可重复迁移输出: {}",
+        if args.migration_repeatable {
+            "启用"
+        } else {
+            "关闭"
+        }
+    ));
+    if args.migration_naming || args.migration_repeatable {
         extra_summary.push(format!(
             "迁移根目录: {}",
             args.migration_root_dir
@@ -279,7 +389,29 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
                 .unwrap_or_else(|| args.output_dir.clone())
                 .display()
         ));
+    }
+    if args.migration_naming {
         extra_summary.push(format!("迁移文件后缀: {}", args.migration_suffix));
+    }
+    if args.migration_repeatable {
+        let repeatable_root = args
+            .migration_root_dir
+            .clone()
+            .unwrap_or_else(|| args.output_dir.clone());
+        let repeatable_dir = args.migration_repeatable_dir.clone().unwrap_or_else(|| {
+            derive_flyway_root_from_migration_root(&repeatable_root)
+                .join("migration")
+                .join("projectupdates")
+        });
+        let normalized_repeatable_name = normalize_repeatable_name(&args.migration_repeatable_name)?;
+        let normalized_repeatable_suffix =
+            normalize_repeatable_suffix(&args.migration_repeatable_suffix)?;
+        extra_summary.push(format!("可重复迁移目录: {}", repeatable_dir.display()));
+        extra_summary.push(format!("可重复迁移后缀: {}", normalized_repeatable_suffix));
+        extra_summary.push(format!(
+            "可重复迁移名: R__NNN_{}_{}.sql（NNN 从 000 递增）",
+            normalized_repeatable_name, normalized_repeatable_suffix
+        ));
     }
     extra_summary.push(format!(
         "幂等 SQL: {}",
@@ -335,7 +467,49 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
         ));
     }
 
-    if args.migration_naming {
+    if args.migration_repeatable
+        && matches!(args.compare_content, CompareContent::Both)
+        && matches!(args.sql_output_mode, SqlOutputMode::Split)
+    {
+        return Err(anyhow!(
+            "启用 migration_repeatable 时不支持 both+split（会产生两个 SQL 文件）。请改用 --sql-output-mode merged，或选择仅结构/仅数据模式。"
+        ));
+    }
+
+    if args.migration_naming && args.migration_repeatable {
+        return Err(anyhow!(
+            "migration_naming 与 migration_repeatable 不能同时启用。请选择版本化输出（V__）或可重复输出（R__）其中一种。"
+        ));
+    }
+
+    if args.migration_repeatable {
+        let root = args
+            .migration_root_dir
+            .clone()
+            .unwrap_or_else(|| args.output_dir.clone());
+        let out_path = resolve_repeatable_named_path(
+            &root,
+            args.migration_repeatable_dir.as_deref(),
+            &args.migration_repeatable_name,
+            &args.migration_repeatable_suffix,
+        )?;
+        let header = format!(
+            "-- {}\n-- ${{flyway:timestamp}}\n\n",
+            out_path
+                .file_name()
+                .and_then(|x| x.to_str())
+                .ok_or_else(|| anyhow!("无效的可重复迁移文件名: {:?}", out_path))?
+        );
+        let body = match args.compare_content {
+            CompareContent::Schema => ddl_sql,
+            CompareContent::Data => dml_sql,
+            CompareContent::Both => format!("{ddl_sql}\n\n{dml_sql}\n"),
+        };
+        fs::write(&out_path, format!("{header}{body}"))
+            .await
+            .with_context(|| format!("写入 {:?}", out_path))?;
+        sql_output_paths.push(out_path);
+    } else if args.migration_naming {
         let root = args
             .migration_root_dir
             .clone()
@@ -410,6 +584,7 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn parse_version_name_supports_three_or_four_segments() {
@@ -422,5 +597,62 @@ mod tests {
             Some([3, 0, 3, 1])
         );
         assert_eq!(parse_version_from_file_name("bad.sql"), None);
+    }
+
+    #[test]
+    fn normalize_repeatable_name_replaces_spaces() {
+        assert_eq!(
+            normalize_repeatable_name("feature override").unwrap(),
+            "feature_override"
+        );
+    }
+
+    #[test]
+    fn parse_repeatable_seq_from_name_supports_rnnn_format() {
+        assert_eq!(
+            parse_repeatable_seq_from_file_name("R__000_feature_override.sql"),
+            Some(0)
+        );
+        assert_eq!(
+            parse_repeatable_seq_from_file_name("R__012_feature_override.sql"),
+            Some(12)
+        );
+        assert_eq!(parse_repeatable_seq_from_file_name("R__legacy.sql"), None);
+        assert_eq!(
+            parse_repeatable_seq_from_file_name("R000__feature_override.sql"),
+            None
+        );
+        assert_eq!(parse_repeatable_seq_from_file_name("bad.sql"), None);
+    }
+
+    #[test]
+    fn default_repeatable_output_dir_is_projectupdates_under_flyway_root() {
+        let root =
+            PathBuf::from("/tmp/demo/upgrade/src/main/resources/flyway/migration/versionupdates.v3.0");
+        let derived = derive_flyway_root_from_migration_root(&root);
+        assert_eq!(
+            derived,
+            PathBuf::from("/tmp/demo/upgrade/src/main/resources/flyway")
+        );
+    }
+
+    #[test]
+    fn next_repeatable_seq_uses_max_existing_plus_one() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("postgrelcomparer-r-seq-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("R__000_old.sql"), "--").unwrap();
+        std::fs::write(dir.join("R__007_old.sql"), "--").unwrap();
+        std::fs::write(dir.join("R000__legacy.sql"), "--").unwrap();
+        std::fs::write(dir.join("R__legacy.sql"), "--").unwrap();
+        std::fs::write(dir.join("README.txt"), "--").unwrap();
+
+        let seq = next_repeatable_seq(&dir).unwrap();
+        assert_eq!(seq, 8);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

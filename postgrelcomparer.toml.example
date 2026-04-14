@@ -13,6 +13,10 @@ output_dir = "./out"
 # migration_naming = false
 # migration_root_dir = "./migrations"
 # migration_suffix = "__upgradesql.sql"
+# migration_repeatable = false
+# migration_repeatable_name = "feature_override"      # 输出名中间段：R__NNN_feature_override_deploysql.sql
+# migration_repeatable_suffix = "deploysql"           # 可重复迁移文件名后缀（默认 deploysql）
+# migration_repeatable_dir = "./flyway/migration/projectupdates" # 可重复迁移输出目录（默认 $flyway根目录/migration/projectupdates）
 
 # 可选：同时作用于「结构」与「数据」的默认表列表（当未在 [schema] / [data] 中单独写 include 时生效）
 # tables = ["public.orders", "billing.invoices"]
