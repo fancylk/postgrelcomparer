@@ -36,7 +36,7 @@ pub struct Args {
     #[arg(long, env = "TARGET_URL")]
     pub target_url: Option<String>,
 
-    /// 输出目录（优先于配置文件；将写入 incremental.ddl、incremental.dml、summary.txt）
+    /// 输出目录（优先于配置文件；默认写入 `summary.txt` 与若干 `.sql`，见 README）
     #[arg(long, env = "OUTPUT_DIR")]
     pub output_dir: Option<PathBuf>,
 
@@ -61,15 +61,15 @@ pub struct Args {
     pub data_exclude_tables: Option<Vec<String>>,
 
     /// 对比内容：schema（仅结构）/data（仅数据）/both（结构+数据）
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, env = "COMPARE_CONTENT")]
     pub compare_content: Option<CompareContent>,
 
     /// 当 compare_content=both 时，SQL 输出模式：split（分两个 .sql）/merged（合并一个 .sql）
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, env = "SQL_OUTPUT_MODE")]
     pub sql_output_mode: Option<SqlOutputMode>,
 
     /// SQL 输出文件前缀（后缀固定 .sql）
-    #[arg(long)]
+    #[arg(long, env = "OUTPUT_PREFIX")]
     pub output_prefix: Option<String>,
 
     /// 启用迁移目录命名机制（按根目录中最新版本文件所在目录与版本号生成新文件名）
@@ -85,7 +85,7 @@ pub struct Args {
     pub migration_suffix: Option<String>,
 
     /// 是否生成幂等 SQL（默认 true）
-    #[arg(long)]
+    #[arg(long, env = "IDEMPOTENT")]
     pub idempotent: Option<bool>,
 }
 

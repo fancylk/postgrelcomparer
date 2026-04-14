@@ -1,11 +1,25 @@
-# 运行 postgrelcomparer 容器：通过挂载配置文件或环境变量传入连接信息。
-# 使用前复制 postgrelcomparer.toml.example 为 postgrelcomparer.toml 并填写 URL。
+# 示例：用 Docker 构建并运行 postgrelcomparer（对比结果写到宿主机 ./out）
 #
-#   docker compose run --rm postgrelcomparer
+# 1) 复制配置：cp postgrelcomparer.toml.example postgrelcomparer.toml
+#    填写 source_url / target_url，output_dir 建议写 /work/out（与下方卷挂载一致）
+# 2) mkdir -p out
+# 3) docker compose build
+# 4) docker compose run --rm postgrelcomparer
 #
-# 或覆盖输出目录、临时改 URL：
+# 默认（both + split + 前缀 incremental）会生成：
+#   ./out/incremental_schema.sql  ./out/incremental_data.sql  ./out/summary.txt
 #
-#   docker compose run --rm -e SOURCE_URL=... -e TARGET_URL=... -e OUTPUT_DIR=/work/out postgrelcomparer
+# 仅环境变量、不用配置文件：
+#   docker compose run --rm \
+#     -e SOURCE_URL='postgres://user:pass@host.docker.internal:5432/src' \
+#     -e TARGET_URL='postgres://user:pass@host.docker.internal:5432/dst' \
+#     -e OUTPUT_DIR=/work/out \
+#     postgrelcomparer
+#
+# 可选环境变量（与 CLI 等价，可被 command 覆盖）：COMPARE_CONTENT、SQL_OUTPUT_MODE、
+# OUTPUT_PREFIX、IDEMPOTENT（true/false）
+#
+# Linux 若无法解析 host.docker.internal，可取消注释 extra_hosts：
 
 services:
   postgrelcomparer:
@@ -15,13 +29,15 @@ services:
     image: postgrelcomparer:local
     working_dir: /work
     volumes:
-      # 对比结果写到宿主机 ./out
       - ./out:/work/out
-      # 可选：挂载配置文件（与 working_dir 下文件名一致即可自动加载）
       - ./postgrelcomparer.toml:/work/postgrelcomparer.toml:ro
     environment:
-      # 若使用配置文件，可在文件中写 output_dir；此处默认与挂载卷一致
       OUTPUT_DIR: /work/out
-      # 未使用配置文件时，可在此设置（或通过 `docker compose run -e` 传入）
+      # COMPARE_CONTENT: both
+      # SQL_OUTPUT_MODE: split
+      # OUTPUT_PREFIX: incremental
+      # IDEMPOTENT: "true"
       # SOURCE_URL: postgres://user:pass@host.docker.internal:5432/srcdb
       # TARGET_URL: postgres://user:pass@host.docker.internal:5432/dstdb
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"

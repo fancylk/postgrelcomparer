@@ -5,6 +5,15 @@ source_url = "postgres://user:pass@localhost:5432/source_db"
 target_url = "postgres://user:pass@localhost:5432/target_db"
 output_dir = "./out"
 
+# 以下为可选输出与行为（CLI / 环境变量优先于此处）
+# compare_content = "both"   # schema | data | both
+# sql_output_mode = "split" # split | merged（仅 both 时区分；schema/data 单文件为 {prefix}.sql）
+# output_prefix = "incremental"
+# idempotent = true
+# migration_naming = false
+# migration_root_dir = "./migrations"
+# migration_suffix = "__upgradesql.sql"
+
 # 可选：同时作用于「结构」与「数据」的默认表列表（当未在 [schema] / [data] 中单独写 include 时生效）
 # tables = ["public.orders", "billing.invoices"]
 

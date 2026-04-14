@@ -21,23 +21,48 @@ cargo build --release
 
 ### 构建镜像
 
+**方式一：本机 `docker build`**
+
 ```bash
 docker build -t postgrelcomparer:latest .
 ```
 
-多阶段构建基于 **`rust:1.83-bookworm`**，与仓库 `Cargo.lock` / MSRV 说明一致。
+**方式二：`docker compose` 在构建阶段打包（与仓库 `docker-compose.yml` 一致）**
+
+```bash
+docker compose build
+```
+
+多阶段构建基于 **`rust:1.83-bookworm`**，与仓库 `Cargo.lock` / MSRV 说明一致；构建上下文由根目录 **`.dockerignore`** 精简（不发送本地 `target/`、`out/` 等）。
 
 ### 使用 docker compose（推荐）
 
-1. 复制并编辑配置：`cp postgrelcomparer.toml.example postgrelcomparer.toml`，填写 `source_url`、`target_url`，并将 `output_dir` 设为 **`/work/out`**（与 compose 挂载目录一致）。
+仓库根目录 **`docker-compose.yml`** 为完整示例：构建镜像 `postgrelcomparer:local`、挂载 `./out` 与 `postgrelcomparer.toml`。
+
+1. 复制并编辑配置：`cp postgrelcomparer.toml.example postgrelcomparer.toml`，填写 `source_url`、`target_url`，并将 `output_dir` 设为 **`/work/out`**（与 compose 挂载目录一致）。若**只打算用环境变量**、不挂载配置文件，请先在 `docker-compose.yml` 中注释掉指向 `postgrelcomparer.toml` 的 `volumes` 行，否则在文件不存在时 `docker compose` 会报错。
 2. 在项目根目录执行：
 
 ```bash
 mkdir -p out
+docker compose build
 docker compose run --rm postgrelcomparer
 ```
 
-结果会出现在宿主机 **`./out/`**（`incremental.ddl`、`incremental.dml`、`summary.txt`）。
+结果会出现在宿主机 **`./out/`**，默认文件名（前缀 `incremental`、`both` + `split`）为：
+
+- `incremental_schema.sql`、`incremental_data.sql`：结构 / 数据分文件
+- `summary.txt`：中文汇总
+
+可通过环境变量或 CLI 调整（与本地 `cargo run` 相同），例如合并单文件、关闭幂等以减小体积：
+
+```bash
+docker compose run --rm \
+  -e SQL_OUTPUT_MODE=merged \
+  -e IDEMPOTENT=false \
+  postgrelcomparer
+```
+
+容器内支持的环境变量包括：`SOURCE_URL`、`TARGET_URL`、`OUTPUT_DIR`、`COMPARE_CONTENT`（`schema` / `data` / `both`）、`SQL_OUTPUT_MODE`（`split` / `merged`）、`OUTPUT_PREFIX`、`IDEMPOTENT`（`true` / `false`）。配置文件与 CLI 参数仍可覆盖上述默认值。
 
 **仅环境变量、不用配置文件**时：
 
@@ -50,7 +75,7 @@ docker compose run --rm \
 ```
 
 - **Docker Desktop（macOS / Windows）**：访问宿主机上的 PostgreSQL 常用主机名 **`host.docker.internal`**。
-- **Linux**：若 `host.docker.internal` 不可用，可在 `docker-compose.yml` 的 `postgrelcomparer` 服务下增加：
+- **Linux**：若 `host.docker.internal` 不可用，可在 `docker-compose.yml` 中取消注释 `extra_hosts`：
 
   ```yaml
   extra_hosts:
@@ -62,6 +87,7 @@ docker compose run --rm \
 ### 直接使用 docker run
 
 ```bash
+docker build -t postgrelcomparer:latest .
 docker run --rm \
   -v "$(pwd)/out:/work/out" \
   -v "$(pwd)/postgrelcomparer.toml:/work/postgrelcomparer.toml:ro" \
@@ -69,7 +95,7 @@ docker run --rm \
   postgrelcomparer:latest
 ```
 
-工作目录为 `/work` 时，会自动读取 **`postgrelcomparer.toml`**（与本地行为一致）。也可追加参数，例如 `--config /work/my.toml`。
+工作目录为 `/work` 时，会自动读取 **`postgrelcomparer.toml`**（与本地行为一致）。也可追加参数，例如 `--config /work/my.toml`、`--migration-naming`（启用迁移目录命名时，`both` 模式需配合 `--sql-output-mode merged`，详见下文）。
 
 ### 与集成测试 compose 的区别
 
@@ -93,6 +119,16 @@ docker run --rm \
 **优先级**：配置文件提供默认值；**环境变量** `SOURCE_URL` / `TARGET_URL` / `OUTPUT_DIR` 与**命令行** `--source-url` 等可覆盖配置文件。同一键在命令行与环境变量同时出现时，以命令行为准。
 
 `output_dir` 若三处都未设置，默认为 `./out`。
+
+**对比维度与 SQL 文件名**：`--compare-content`（`schema` / `data` / `both`，默认 `both`）与 `--sql-output-mode`（`split` / `merged`，默认 `split`，仅在 `both` 时生效）。`--output-prefix` 默认 `incremental`，生成文件后缀均为 **`.sql`**：
+
+- `both` + `split`：`{prefix}_schema.sql`（结构）、`{prefix}_data.sql`（数据）
+- `both` + `merged`：`{prefix}.sql`（结构 + 数据合并）
+- 仅 `schema` 或仅 `data`：`{prefix}.sql` 单文件
+
+**迁移目录命名**：`--migration-naming` 在迁移根目录（`--migration-root-dir`，默认与 `output_dir` 相同）下查找最新 `Vx.y.z[.w]__*.sql`，在同目录生成下一版文件名（后缀默认 `__upgradesql.sql`，可由 `--migration-suffix` 配置）。**启用迁移命名时，`both` 不支持 `split`**，需使用 `merged` 或仅对比结构/数据。
+
+**幂等 SQL**：`--idempotent` 默认 **开启**（生成 `IF NOT EXISTS`、`ON CONFLICT`、条件 `UPDATE` 等）；`--idempotent false` 可显著减小 SQL 体积，适合一次性执行场景。
 
 `summary.txt` 开头的 **「对比范围（按表名）」** 会分别打印结构、数据维度的 include / exclude 说明，便于核对是否按表名同步了预期范围。
 
@@ -120,11 +156,11 @@ cargo run --release
 cargo run --release -- --config ./my-config.toml
 ```
 
-输出：
+输出（`summary.txt` 始终写入 `output_dir`）：
 
-- `incremental.ddl`：结构对齐（`CREATE TABLE`、列级 `ALTER`、注释掉的 `DROP` 提示等），**主键列不一致**时会生成 `DROP CONSTRAINT`（若能在目标库解析到主键约束名）及按源库定义的 `ADD CONSTRAINT … PRIMARY KEY`（尽量沿用源库约束名）；并包含**索引**、**CHECK 约束**、**外键**（靠后集中输出）、**用户触发器**、**序列 OWNED BY** 等对象的增量语句
-- `incremental.dml`：数据对齐（有主键：`INSERT`/`UPDATE`/`DELETE`；无主键：按 `ctid` + 行 `md5`  multiset 对齐，生成逐行 `DELETE` 与从源库取值字面量的 `INSERT`）
-- `summary.txt`：中文汇总（版本号、表结构变化描述、按表的增删改条数）
+- **结构 SQL**（`{prefix}_schema.sql` 或合并文件中的结构段）：`CREATE TABLE`、列级 `ALTER`、表/列 **COMMENT**；**主键列不一致**时会生成 `DROP CONSTRAINT`（若能在目标库解析到主键约束名）及按源库定义的 `ADD CONSTRAINT … PRIMARY KEY`；并包含**索引**、**CHECK 约束**、**外键**（靠后集中输出）、**用户触发器**、**序列 OWNED BY** 等
+- **数据 SQL**（`{prefix}_data.sql` 或合并文件中的数据段）：有主键：`INSERT`/`UPDATE`/`DELETE`（幂等模式下含 `ON CONFLICT` 等）；无主键：按 `ctid` + 行 `md5` multiset 对齐的 `DELETE` / 字面量 `INSERT`
+- `summary.txt`：中文汇总（版本号、表结构变化描述、按表的增删改条数及对比模式说明）
 
 ## 集成测试（Docker Compose + PostgreSQL 15）
 
@@ -143,6 +179,12 @@ cargo run --release -- --config ./my-config.toml
 
 ```bash
 ./scripts/e2e-docker.sh
+```
+
+**幂等 SQL 端到端**（对生成物二次执行目标库、校验无漂移）：
+
+```bash
+./scripts/e2e-docker-idempotent.sh
 ```
 
 **表名筛选端到端**（`--schema-tables` / `--schema-exclude-tables` / `--data-tables` / `--data-exclude-tables`）：

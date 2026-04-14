@@ -1,2 +1,12 @@
+# 加速镜像构建上下文
 /target
+**/target
+/out
+e2e/out*
+out-real-*
 .git
+.github
+*.md
+AGENTS.md
+.env
+.env.*
