@@ -7,13 +7,13 @@ cd "$ROOT"
 
 SOURCE_URL="${SOURCE_URL:-postgres://postgres:postgres@127.0.0.1:55432/postgres}"
 TARGET_URL="${TARGET_URL:-postgres://postgres:postgres@127.0.0.1:55433/postgres}"
-OUT_DIR="${OUT_DIR:-$ROOT/e2e/out}"
+OUT_DIR="${OUT_DIR:-$ROOT/e2etest/out}"
 
 echo "==> 清理旧 e2e 容器与卷"
-docker compose -f "$ROOT/docker-compose.e2e.yml" down -v >/dev/null 2>&1 || true
+docker compose -f "$ROOT/e2etest/docker-compose.e2e.yml" down -v >/dev/null 2>&1 || true
 
 echo "==> 先跑主场景 e2e（生成并执行首轮增量）"
-"$ROOT/scripts/e2e-docker.sh"
+"$ROOT/e2etest/e2e-docker.sh"
 
 echo "==> 二次执行同一份 DDL + DML（幂等性）"
 psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$OUT_DIR/incremental_schema.sql"
@@ -63,4 +63,3 @@ if src != tgt:
 
 print("==> [idempotent e2e] 通过")
 PY
-

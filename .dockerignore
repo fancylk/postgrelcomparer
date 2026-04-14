@@ -2,7 +2,7 @@
 /target
 **/target
 /out
-e2e/out*
+e2etest/out*
 out-real-*
 .git
 .github

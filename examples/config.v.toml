@@ -1,0 +1,19 @@
+# 真实库：生成版本化 V 脚本（配置文件驱动）
+source_url = "postgres://postgres:postgres@host.docker.internal:5433/3.0.2final"
+target_url = "postgres://postgres:postgres@host.docker.internal:5433/3.0.3final"
+output_dir = "/work/out"
+
+compare_content = "both"
+sql_output_mode = "merged"
+idempotent = true
+
+# 版本化输出（V）
+migration_naming = true
+migration_root_dir = "/flyway/migration/versionupdates.v3.0"
+migration_suffix = "__upgradesql.sql"
+
+[schema]
+exclude = ["public.flyway_schema_history"]
+
+[data]
+exclude = ["public.flyway_schema_history"]

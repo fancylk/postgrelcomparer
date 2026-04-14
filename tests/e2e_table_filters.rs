@@ -7,14 +7,14 @@ use std::process::Command;
 #[test]
 fn e2e_table_filters_via_shell() {
     let root = env!("CARGO_MANIFEST_DIR");
-    let script = format!("{root}/scripts/e2e-table-filters.sh");
+    let script = format!("{root}/e2etest/e2e-table-filters.sh");
     let status = Command::new("bash")
         .arg(&script)
         .status()
         .expect("无法执行 bash（端到端脚本）");
     assert!(
         status.success(),
-        "e2e-table-filters.sh 失败，退出码: {:?}",
+        "e2etest/e2e-table-filters.sh 失败，退出码: {:?}",
         status.code()
     );
 }

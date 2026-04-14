@@ -84,15 +84,15 @@ pub struct Args {
     #[arg(long)]
     pub migration_suffix: Option<String>,
 
-    /// 启用 Flyway 可重复迁移输出（R__NNN_<name>_<suffix>.sql；NNN 从 000 递增）
+    /// 启用 Flyway 可重复迁移输出（R__NNN_<name>_<suffix>.sql；NNN 从 001 递增）
     #[arg(long, env = "MIGRATION_REPEATABLE")]
     pub migration_repeatable: Option<bool>,
 
-    /// 可重复迁移文件名描述（不含前缀/后缀），例如 compare_302_to_303final -> R__000_compare_302_to_303final_deploysql.sql
+    /// 可重复迁移文件名描述（不含前缀/后缀），例如 dqa -> R__001_dqa_deploysql.sql
     #[arg(long, env = "MIGRATION_REPEATABLE_NAME")]
     pub migration_repeatable_name: Option<String>,
 
-    /// 可重复迁移文件名后缀（不含 .sql），例如 deploysql -> R__000_<name>_deploysql.sql（默认 deploysql）
+    /// 可重复迁移文件名后缀（不含 .sql），例如 deploysql -> R__001_<name>_deploysql.sql（默认 deploysql）
     #[arg(long, env = "MIGRATION_REPEATABLE_SUFFIX")]
     pub migration_repeatable_suffix: Option<String>,
 

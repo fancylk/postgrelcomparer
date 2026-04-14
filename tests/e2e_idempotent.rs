@@ -7,14 +7,14 @@ use std::process::Command;
 #[ignore = "requires docker/psql/pg_dump; run explicitly"]
 fn e2e_idempotent_via_shell() {
     let root = env!("CARGO_MANIFEST_DIR");
-    let script = format!("{root}/scripts/e2e-docker-idempotent.sh");
+    let script = format!("{root}/e2etest/e2e-docker-idempotent.sh");
     let status = Command::new("bash")
         .arg(&script)
         .status()
         .expect("无法执行 bash（幂等端到端脚本）");
     assert!(
         status.success(),
-        "e2e-docker-idempotent.sh 失败，退出码: {:?}",
+        "e2etest/e2e-docker-idempotent.sh 失败，退出码: {:?}",
         status.code()
     );
 }

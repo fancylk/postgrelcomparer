@@ -1,0 +1,58 @@
+# 复制为 postgrelcomparer.toml（自动加载），或通过 --config 指定该文件路径。
+# 优先级：CLI 参数 > 环境变量 > 本配置文件 > 默认值。
+
+# -----------------------------
+# 必填连接参数
+# -----------------------------
+source_url = "postgres://user:pass@localhost:5432/source_db" # 源库：最终执行生成 SQL 的库
+target_url = "postgres://user:pass@localhost:5432/target_db" # 目标库：对齐基准库
+
+# -----------------------------
+# 输出与对比基础参数
+# -----------------------------
+output_dir = "./out"            # 输出目录（summary.txt 与 SQL 文件写入此处）
+compare_content = "both"        # schema | data | both
+sql_output_mode = "split"       # split | merged（仅 compare_content=both 时生效）
+output_prefix = "incremental"   # SQL 文件名前缀
+idempotent = true               # 是否生成幂等 SQL（IF NOT EXISTS / ON CONFLICT 等）
+
+# -----------------------------
+# 表筛选（顶层）
+# -----------------------------
+# 同时作用于结构与数据；当某维度未单独配置 include 时，作为该维度 include。
+# tables = ["public.orders", "billing.invoices"]
+
+# -----------------------------
+# 版本化迁移（V）参数
+# -----------------------------
+migration_naming = false                 # 启用后按最新 Vx.y.z[.w]__*.sql 自动递增生成 V 文件
+migration_root_dir = "./migrations"      # 迁移根目录（用于扫描最新 V；未设时回落到 output_dir）
+migration_suffix = "__upgradesql.sql"    # V 文件后缀（示例：V3.0.2.1__upgradesql.sql）
+
+# -----------------------------
+# 可重复迁移（R）参数
+# -----------------------------
+migration_repeatable = false                                  # 启用后生成 R 文件
+migration_repeatable_name = "dqa"                             # R 名称中间段（示例：R__001_dqa_deploysql.sql）
+migration_repeatable_suffix = "deploysql"                     # R 名称后缀（不含 .sql）
+migration_repeatable_dir = "./flyway/migration/projectupdates" # R 输出目录（未设则默认 $flyway根目录/migration/projectupdates）
+
+# 注意：
+# 1) migration_naming 与 migration_repeatable 不能同时启用
+# 2) 启用 migration_naming 或 migration_repeatable 时，不支持 both + split，需改为 merged 或仅 schema/data
+
+# -----------------------------
+# 结构维度筛选（可选）
+# -----------------------------
+[schema]
+# include 为空/省略时表示结构维度对比全部用户基表
+# include = ["public.parents", "public.children"]
+exclude = ["public.flyway_schema_history"] # 结构维度排除
+
+# -----------------------------
+# 数据维度筛选（可选）
+# -----------------------------
+[data]
+# include 为空/省略时表示数据维度对比全部用户基表
+# include = ["public.parents", "public.children"]
+exclude = ["public.flyway_schema_history"] # 数据维度排除

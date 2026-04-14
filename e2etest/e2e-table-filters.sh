@@ -7,7 +7,7 @@ cd "$ROOT"
 
 SOURCE_URL="${SOURCE_URL:-postgres://postgres:postgres@127.0.0.1:55432/postgres}"
 TARGET_URL="${TARGET_URL:-postgres://postgres:postgres@127.0.0.1:55433/postgres}"
-OUT_DIR="${OUT_DIR:-$ROOT/e2e/out-filters}"
+OUT_DIR="${OUT_DIR:-$ROOT/e2etest/out-filters}"
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || {
@@ -21,7 +21,7 @@ need_cmd psql
 need_cmd grep
 
 echo "==> [filters e2e] 启动 PostgreSQL 15"
-docker compose -f docker-compose.e2e.yml up -d
+docker compose -f "$ROOT/e2etest/docker-compose.e2e.yml" up -d
 
 wait_pg() {
   local url="$1"
@@ -42,8 +42,8 @@ wait_pg "$TARGET_URL" "目标库"
 wait_pg "$SOURCE_URL" "源库"
 
 echo "==> 灌入筛选场景 SQL"
-psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$ROOT/e2e/sql/filters_target.sql"
-psql "$SOURCE_URL" -v ON_ERROR_STOP=1 -f "$ROOT/e2e/sql/filters_source.sql"
+psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$ROOT/e2etest/sql/filters_target.sql"
+psql "$SOURCE_URL" -v ON_ERROR_STOP=1 -f "$ROOT/e2etest/sql/filters_source.sql"
 
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"

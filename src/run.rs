@@ -139,18 +139,30 @@ fn normalize_repeatable_suffix(suffix: &str) -> Result<String> {
 }
 
 fn parse_repeatable_seq_from_file_name(name: &str) -> Option<u32> {
-    if !name.starts_with("R__") || !name.ends_with(".sql") {
+    if !name.ends_with(".sql") {
         return None;
     }
-    let body = &name[3..name.len() - 4];
-    let (seq_text, _desc) = body.split_once('_')?;
-    if seq_text.is_empty() || !seq_text.chars().all(|c| c.is_ascii_digit()) {
-        return None;
+    if let Some(body) = name.strip_prefix("R__").and_then(|s| s.strip_suffix(".sql")) {
+        let (seq_text, desc) = body.split_once('_')?;
+        if seq_text.is_empty() || !seq_text.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        if desc.is_empty() {
+            return None;
+        }
+        return seq_text.parse::<u32>().ok();
     }
-    if _desc.is_empty() {
-        return None;
+    if let Some(body) = name.strip_prefix('R').and_then(|s| s.strip_suffix(".sql")) {
+        let (seq_text, desc) = body.split_once("__")?;
+        if seq_text.is_empty() || !seq_text.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        if desc.is_empty() {
+            return None;
+        }
+        return seq_text.parse::<u32>().ok();
     }
-    seq_text.parse::<u32>().ok()
+    None
 }
 
 fn next_repeatable_seq(dir: &Path) -> Result<u32> {
@@ -171,7 +183,7 @@ fn next_repeatable_seq(dir: &Path) -> Result<u32> {
             None => seq,
         });
     }
-    Ok(max_seq.map_or(0, |v| v.saturating_add(1)))
+    Ok(max_seq.map_or(1, |v| v.saturating_add(1)))
 }
 
 fn derive_flyway_root_from_migration_root(migration_root: &Path) -> PathBuf {
@@ -409,7 +421,7 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
         extra_summary.push(format!("可重复迁移目录: {}", repeatable_dir.display()));
         extra_summary.push(format!("可重复迁移后缀: {}", normalized_repeatable_suffix));
         extra_summary.push(format!(
-            "可重复迁移名: R__NNN_{}_{}.sql（NNN 从 000 递增）",
+            "可重复迁移名: R__NNN_{}_{}.sql（NNN 从 001 递增）",
             normalized_repeatable_name, normalized_repeatable_suffix
         ));
     }
@@ -610,18 +622,20 @@ mod tests {
     #[test]
     fn parse_repeatable_seq_from_name_supports_rnnn_format() {
         assert_eq!(
-            parse_repeatable_seq_from_file_name("R__000_feature_override.sql"),
-            Some(0)
+            parse_repeatable_seq_from_file_name("R__001_feature_override.sql"),
+            Some(1)
         );
         assert_eq!(
             parse_repeatable_seq_from_file_name("R__012_feature_override.sql"),
             Some(12)
         );
-        assert_eq!(parse_repeatable_seq_from_file_name("R__legacy.sql"), None);
         assert_eq!(
-            parse_repeatable_seq_from_file_name("R000__feature_override.sql"),
-            None
+            parse_repeatable_seq_from_file_name("R__000_feature_override.sql"),
+            Some(0)
         );
+        assert_eq!(parse_repeatable_seq_from_file_name("R001__legacy.sql"), Some(1));
+        assert_eq!(parse_repeatable_seq_from_file_name("R__legacy.sql"), None);
+        assert_eq!(parse_repeatable_seq_from_file_name("R__bad.sql"), None);
         assert_eq!(parse_repeatable_seq_from_file_name("bad.sql"), None);
     }
 
@@ -644,9 +658,9 @@ mod tests {
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("postgrelcomparer-r-seq-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("R__000_old.sql"), "--").unwrap();
+        std::fs::write(dir.join("R__001_old.sql"), "--").unwrap();
         std::fs::write(dir.join("R__007_old.sql"), "--").unwrap();
-        std::fs::write(dir.join("R000__legacy.sql"), "--").unwrap();
+        std::fs::write(dir.join("R__000_old.sql"), "--").unwrap();
         std::fs::write(dir.join("R__legacy.sql"), "--").unwrap();
         std::fs::write(dir.join("README.txt"), "--").unwrap();
 

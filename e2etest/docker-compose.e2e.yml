@@ -1,6 +1,6 @@
 # 端到端集成测试：两个 PostgreSQL 15 实例（源 / 目标）
-# 用法: docker compose -f docker-compose.e2e.yml up -d
-# 然后: ./scripts/e2e-docker.sh 或 ./scripts/e2e-table-filters.sh
+# 用法: docker compose -f e2etest/docker-compose.e2e.yml up -d
+# 然后: ./e2etest/e2e-docker.sh 或 ./e2etest/e2e-table-filters.sh
 
 services:
   pg_source:

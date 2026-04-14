@@ -1,0 +1,23 @@
+# 真实库：生成可重复 R 脚本（配置文件驱动）
+source_url = "postgres://postgres:postgres@host.docker.internal:5433/3.0.2final"
+target_url = "postgres://postgres:postgres@host.docker.internal:5433/3.0.3final"
+output_dir = "/work/out"
+
+compare_content = "both"
+sql_output_mode = "merged"
+idempotent = true
+
+# 可重复输出（R）
+migration_repeatable = true
+migration_repeatable_name = "dqa"
+migration_repeatable_suffix = "deploysql"
+migration_repeatable_dir = "/flyway/migration/projectupdates-config-demo"
+
+# 用于扫描最新 V 文件并校验迁移上下文
+migration_root_dir = "/flyway/migration/versionupdates.v3.0"
+
+[schema]
+exclude = ["public.flyway_schema_history"]
+
+[data]
+exclude = ["public.flyway_schema_history"]

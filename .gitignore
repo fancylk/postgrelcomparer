@@ -1,6 +1,6 @@
 /target
 /out
 /out-real-docker
-/e2e/out
-/e2e/out-filters
+/e2etest/out
+/e2etest/out-filters
 config/real-db.env

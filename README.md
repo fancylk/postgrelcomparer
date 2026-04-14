@@ -21,19 +21,51 @@ cargo build --release
 
 ### 构建镜像
 
-**方式一：本机 `docker build`**
-
 ```bash
 docker build -t postgrelcomparer:latest .
 ```
 
-**方式二：`docker compose` 在构建阶段打包（与仓库 `docker-compose.yml` 一致）**
+多阶段构建基于 **`rust:1.83-bookworm`**，与仓库 `Cargo.lock` / MSRV 说明一致；构建上下文由根目录 **`.dockerignore`** 精简（不发送本地 `target/`、`out/` 等）。
+
+### 配置文件驱动（首选，命令固定）
+
+仓库已提供两份真实库示例配置：
+
+- `examples/config.v.toml`：生成版本化 `V` 脚本
+- `examples/config.r.toml`：生成可重复 `R` 脚本
+
+统一使用同一条命令（仅配置文件不同）：
 
 ```bash
-docker compose build
+./examples/run-compare.sh <config-file-path>
 ```
 
-多阶段构建基于 **`rust:1.83-bookworm`**，与仓库 `Cargo.lock` / MSRV 说明一致；构建上下文由根目录 **`.dockerignore`** 精简（不发送本地 `target/`、`out/` 等）。
+脚本支持将运行目录通过参数或环境变量传入（优先级：CLI 参数 > 环境变量 > 默认值）：
+
+```bash
+./examples/run-compare.sh <config-file-path> \
+  --output-dir /absolute/path/to/out \
+  --flyway-root-dir /absolute/path/to/flyway
+```
+
+```bash
+OUTPUT_DIR=/absolute/path/to/out \
+FLYWAY_ROOT_DIR=/absolute/path/to/flyway \
+./examples/run-compare.sh <config-file-path>
+```
+
+示例：
+
+```bash
+./examples/run-compare.sh ./examples/config.v.toml
+./examples/run-compare.sh ./examples/config.r.toml
+```
+
+若要强制使用本地镜像（默认脚本使用 Docker Hub 镜像）：
+
+```bash
+IMAGE=postgrelcomparer:distroless-verify ./examples/run-compare.sh ./examples/config.v.toml
+```
 
 ### 使用 Docker Hub 已发布镜像
 
@@ -42,6 +74,10 @@ docker compose build
 ```bash
 docker pull fancylk/postgrelcomparer:distroless
 ```
+
+### 直接使用 docker run（补充）
+
+以下为不通过脚本时的手动调用示例（推荐优先使用上面的脚本方式）。
 
 基于真实库参数的示例（`migration-repeatable=true` + `both+merged`，默认输出到 `$flyway根目录/migration/projectupdates`，默认后缀 `deploysql`）：
 
@@ -81,55 +117,6 @@ docker run --rm \
   --migration-root-dir /flyway
 ```
 
-### 使用 docker compose（推荐）
-
-仓库根目录 **`docker-compose.yml`** 为完整示例：构建镜像 `postgrelcomparer:local`、挂载 `./out` 与 `postgrelcomparer.toml`。
-
-1. 复制并编辑配置：`cp postgrelcomparer.toml.example postgrelcomparer.toml`，填写 `source_url`、`target_url`，并将 `output_dir` 设为 **`/work/out`**（与 compose 挂载目录一致）。若**只打算用环境变量**、不挂载配置文件，请先在 `docker-compose.yml` 中注释掉指向 `postgrelcomparer.toml` 的 `volumes` 行，否则在文件不存在时 `docker compose` 会报错。
-2. 在项目根目录执行：
-
-```bash
-mkdir -p out
-docker compose build
-docker compose run --rm postgrelcomparer
-```
-
-结果会出现在宿主机 **`./out/`**，默认文件名（前缀 `incremental`、`both` + `split`）为：
-
-- `incremental_schema.sql`、`incremental_data.sql`：结构 / 数据分文件
-- `summary.txt`：中文汇总
-
-可通过环境变量或 CLI 调整（与本地 `cargo run` 相同），例如合并单文件、关闭幂等以减小体积：
-
-```bash
-docker compose run --rm \
-  -e SQL_OUTPUT_MODE=merged \
-  -e IDEMPOTENT=false \
-  postgrelcomparer
-```
-
-容器内支持的环境变量包括：`SOURCE_URL`、`TARGET_URL`、`OUTPUT_DIR`、`COMPARE_CONTENT`（`schema` / `data` / `both`）、`SQL_OUTPUT_MODE`（`split` / `merged`）、`OUTPUT_PREFIX`、`IDEMPOTENT`（`true` / `false`）、`MIGRATION_REPEATABLE`（`true` / `false`）、`MIGRATION_REPEATABLE_NAME`、`MIGRATION_REPEATABLE_SUFFIX`、`MIGRATION_REPEATABLE_DIR`。配置文件与 CLI 参数仍可覆盖上述默认值。
-
-**仅环境变量、不用配置文件**时：
-
-```bash
-docker compose run --rm \
-  -e SOURCE_URL='postgres://user:pass@host.docker.internal:5432/srcdb' \
-  -e TARGET_URL='postgres://user:pass@host.docker.internal:5432/dstdb' \
-  -e OUTPUT_DIR=/work/out \
-  postgrelcomparer
-```
-
-- **Docker Desktop（macOS / Windows）**：访问宿主机上的 PostgreSQL 常用主机名 **`host.docker.internal`**。
-- **Linux**：若 `host.docker.internal` 不可用，可在 `docker-compose.yml` 中取消注释 `extra_hosts`：
-
-  ```yaml
-  extra_hosts:
-    - "host.docker.internal:host-gateway"
-  ```
-
-  或直接把连接串里的主机改为可解析的 IP / 服务名（如同一 compose 网络内的 `pg_source:5432`）。
-
 ### 直接使用 docker run
 
 ```bash
@@ -142,11 +129,6 @@ docker run --rm \
 ```
 
 工作目录为 `/work` 时，会自动读取 **`postgrelcomparer.toml`**（与本地行为一致）。也可追加参数，例如 `--config /work/my.toml`、`--migration-naming`（启用迁移目录命名时，`both` 模式需配合 `--sql-output-mode merged`，详见下文）。
-
-### 与集成测试 compose 的区别
-
-- **`docker-compose.yml`**：构建并运行本工具，用于生产/日常对比。
-- **`docker-compose.e2e.yml`**：拉起两个 PostgreSQL 15，用于仓库自带 E2E 脚本，**不是**本工具的默认运行方式。
 
 ## 用法
 
@@ -171,7 +153,7 @@ docker run --rm \
 | `--migration-naming` | 布尔开关（出现即启用） | `false` | 无 | 启用版本化命名输出（`Vx.y.z__*.sql` 递增） |
 | `--migration-root-dir <MIGRATION_ROOT_DIR>` | 路径 | 未设置时回落到 `output_dir` | 无 | 迁移根目录（用于扫描 `Vx.y.z[.w]__*.sql`；`migration-repeatable` 未显式指定目录时据此推导 Flyway 根） |
 | `--migration-suffix <MIGRATION_SUFFIX>` | 字符串 | `__upgradesql.sql` | 无 | 版本化命名输出的文件后缀（仅 `migration-naming` 生效） |
-| `--migration-repeatable <MIGRATION_REPEATABLE>` | `true` / `false` | `false` | `MIGRATION_REPEATABLE` | 启用 Flyway 可重复迁移输出（`R__NNN_<name>_<suffix>.sql`，`NNN` 从 `000` 递增） |
+| `--migration-repeatable <MIGRATION_REPEATABLE>` | `true` / `false` | `false` | `MIGRATION_REPEATABLE` | 启用 Flyway 可重复迁移输出（`R__NNN_<name>_<suffix>.sql`，`NNN` 从 `001` 递增） |
 | `--migration-repeatable-name <MIGRATION_REPEATABLE_NAME>` | 字符串（不含路径分隔符） | `feature_override` | `MIGRATION_REPEATABLE_NAME` | 可重复迁移名描述（生成 `R__NNN_<name>_<suffix>.sql` 中 `<name>` 部分） |
 | `--migration-repeatable-suffix <MIGRATION_REPEATABLE_SUFFIX>` | 字符串（不含 `.sql`） | `deploysql` | `MIGRATION_REPEATABLE_SUFFIX` | 可重复迁移名后缀（生成 `R__NNN_<name>_<suffix>.sql` 中 `<suffix>` 部分） |
 | `--migration-repeatable-dir <MIGRATION_REPEATABLE_DIR>` | 路径 | `$flyway根目录/migration/projectupdates` | `MIGRATION_REPEATABLE_DIR` | 可重复迁移输出目录；可显式覆盖默认目录 |
@@ -187,7 +169,7 @@ docker run --rm \
 
 ### 配置文件（推荐）
 
-在项目目录放置 `postgrelcomparer.toml`，或使用 `--config /path/to/file.toml`。文件中可写 `source_url`、`target_url`、`output_dir`，以及可选的 `tables`、**分维度**的 `[schema]` / `[data]`（各自 `include` / `exclude` 表名数组）。参见 `postgrelcomparer.toml.example`。
+在项目目录放置 `postgrelcomparer.toml`，或使用 `--config /path/to/file.toml`。文件中可写 `source_url`、`target_url`、`output_dir`，以及可选的 `tables`、**分维度**的 `[schema]` / `[data]`（各自 `include` / `exclude` 表名数组）。完整示例参见 `examples/config.toml.example`（可复制为 `postgrelcomparer.toml`）。
 
 **连接语义（重要）**
 
@@ -215,14 +197,14 @@ docker run --rm \
 
 **迁移目录命名（版本化 V）**：`--migration-naming` 在迁移根目录（`--migration-root-dir`，默认与 `output_dir` 相同）下查找最新 `Vx.y.z[.w]__*.sql`，在同目录生成下一版文件名（后缀默认 `__upgradesql.sql`，可由 `--migration-suffix` 配置）。**启用迁移命名时，`both` 不支持 `split`**，需使用 `merged` 或仅对比结构/数据。
 
-**Flyway 可重复迁移（R）**：`--migration-repeatable` 会生成 `R__NNN_<name>_<suffix>.sql`（`<name>` 默认 `feature_override`，由 `--migration-repeatable-name` 配置；`<suffix>` 默认 `deploysql`，由 `--migration-repeatable-suffix` 配置）。输出目录默认是 `$flyway根目录/migration/projectupdates`，可通过 `--migration-repeatable-dir` 覆盖。`NNN` 从 `000` 开始，按该目录中已有 `R__NNN_*.sql` 的最大编号递增。
+**Flyway 可重复迁移（R）**：`--migration-repeatable` 会生成 `R__NNN_<name>_<suffix>.sql`（`<name>` 默认 `feature_override`，由 `--migration-repeatable-name` 配置；`<suffix>` 默认 `deploysql`，由 `--migration-repeatable-suffix` 配置）。输出目录默认是 `$flyway根目录/migration/projectupdates`，可通过 `--migration-repeatable-dir` 覆盖。`NNN` 从 `001` 开始，按该目录中已有 `R__NNN_*.sql` 的最大编号递增。
 
 `$flyway根目录` 的推导：若你把 `--migration-root-dir` 传成了 `.../flyway/migration` 或 `.../flyway/migration/versionupdates.v3.0`，程序会自动回溯识别为 `.../flyway`，然后默认输出到 `.../flyway/migration/projectupdates`。
 
 文件头会自动写入：
 
 ```sql
--- R__000_feature_override_deploysql.sql
+-- R__001_feature_override_deploysql.sql
 -- ${flyway:timestamp}
 ```
 
@@ -264,7 +246,7 @@ cargo run --release -- --config ./my-config.toml
 
 ## 集成测试（Docker Compose + PostgreSQL 15）
 
-仓库提供 `docker-compose.e2e.yml` 启动**两个** `postgres:15-alpine`（源 `55432`，目标 `55433`），以及 `e2e/sql/` 下的场景脚本，覆盖：
+仓库提供基于 Docker 的 E2E 场景（两个 `postgres:15-alpine`，源 `55432`、目标 `55433`），以及 `e2etest/sql/` 下的场景脚本，覆盖：
 
 | 场景 | 说明 |
 |------|------|
@@ -278,28 +260,28 @@ cargo run --release -- --config ./my-config.toml
 | 仅目标存在的表 | `app.only_source`：`CREATE` + 全量 `INSERT` |
 
 ```bash
-./scripts/e2e-docker.sh
+./e2etest/e2e-docker.sh
 ```
 
 **幂等 SQL 端到端**（对生成物二次执行源库、校验无漂移）：
 
 ```bash
-./scripts/e2e-docker-idempotent.sh
+./e2etest/e2e-docker-idempotent.sh
 ```
 
 **表名筛选端到端**（`--schema-tables` / `--schema-exclude-tables` / `--data-tables` / `--data-exclude-tables`）：
 
 ```bash
-./scripts/e2e-table-filters.sh
+./e2etest/e2e-table-filters.sh
 ```
 
-输出目录默认为 `e2e/out-filters`。Rust 包装（默认 `#[ignore]`，需 Docker）：
+输出目录默认为 `e2etest/out-filters`。Rust 包装（默认 `#[ignore]`，需 Docker）：
 
 ```bash
 cargo test --test e2e_table_filters -- --ignored --nocapture
 ```
 
-依赖：本机 **Docker**、**psql**、**pg_dump**、已能 `cargo build --release`。脚本会在 `e2e/out` 生成对比结果，对源库执行 DDL/DML 后，用 **排序后的 `INSERT` 语句** 与目标库做 diff 校验。
+依赖：本机 **Docker**、**psql**、**pg_dump**、已能 `cargo build --release`。脚本会在 `e2etest/out` 生成对比结果，对源库执行 DDL/DML 后，用 **排序后的 `INSERT` 语句** 与目标库做 diff 校验。
 
 单元测试：`cargo test`（`tests/emit_tests.rs` 等）。
 

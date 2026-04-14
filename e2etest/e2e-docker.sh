@@ -7,7 +7,7 @@ cd "$ROOT"
 
 SOURCE_URL="${SOURCE_URL:-postgres://postgres:postgres@127.0.0.1:55432/postgres}"
 TARGET_URL="${TARGET_URL:-postgres://postgres:postgres@127.0.0.1:55433/postgres}"
-OUT_DIR="${OUT_DIR:-$ROOT/e2e/out}"
+OUT_DIR="${OUT_DIR:-$ROOT/e2etest/out}"
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || {
@@ -21,7 +21,7 @@ need_cmd psql
 need_cmd pg_dump
 
 echo "==> 启动 PostgreSQL 15 (docker compose)"
-docker compose -f docker-compose.e2e.yml up -d
+docker compose -f "$ROOT/e2etest/docker-compose.e2e.yml" up -d
 
 echo "==> 等待实例可连接"
 wait_pg() {
@@ -43,10 +43,10 @@ wait_pg "$TARGET_URL" "目标库"
 wait_pg "$SOURCE_URL" "源库"
 
 echo "==> 初始化目标库"
-psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$ROOT/e2e/sql/01_target.sql"
+psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$ROOT/e2etest/sql/01_target.sql"
 
 echo "==> 初始化源库"
-psql "$SOURCE_URL" -v ON_ERROR_STOP=1 -f "$ROOT/e2e/sql/02_source.sql"
+psql "$SOURCE_URL" -v ON_ERROR_STOP=1 -f "$ROOT/e2etest/sql/02_source.sql"
 
 echo "==> 运行 postgrelcomparer"
 rm -rf "$OUT_DIR"
