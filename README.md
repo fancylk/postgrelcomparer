@@ -15,6 +15,67 @@
 cargo build --release
 ```
 
+## Docker 部署
+
+镜像在容器内仅包含 **`postgrelcomparer` 二进制**与 **CA 证书**（用于 TLS）。数据库仍在你的网络中，通过连接串访问；**不要把密码写进镜像**，用环境变量或挂载的配置文件传入。
+
+### 构建镜像
+
+```bash
+docker build -t postgrelcomparer:latest .
+```
+
+多阶段构建基于 **`rust:1.83-bookworm`**，与仓库 `Cargo.lock` / MSRV 说明一致。
+
+### 使用 docker compose（推荐）
+
+1. 复制并编辑配置：`cp postgrelcomparer.toml.example postgrelcomparer.toml`，填写 `source_url`、`target_url`，并将 `output_dir` 设为 **`/work/out`**（与 compose 挂载目录一致）。
+2. 在项目根目录执行：
+
+```bash
+mkdir -p out
+docker compose run --rm postgrelcomparer
+```
+
+结果会出现在宿主机 **`./out/`**（`incremental.ddl`、`incremental.dml`、`summary.txt`）。
+
+**仅环境变量、不用配置文件**时：
+
+```bash
+docker compose run --rm \
+  -e SOURCE_URL='postgres://user:pass@host.docker.internal:5432/srcdb' \
+  -e TARGET_URL='postgres://user:pass@host.docker.internal:5432/dstdb' \
+  -e OUTPUT_DIR=/work/out \
+  postgrelcomparer
+```
+
+- **Docker Desktop（macOS / Windows）**：访问宿主机上的 PostgreSQL 常用主机名 **`host.docker.internal`**。
+- **Linux**：若 `host.docker.internal` 不可用，可在 `docker-compose.yml` 的 `postgrelcomparer` 服务下增加：
+
+  ```yaml
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  ```
+
+  或直接把连接串里的主机改为可解析的 IP / 服务名（如同一 compose 网络内的 `pg_source:5432`）。
+
+### 直接使用 docker run
+
+```bash
+docker run --rm \
+  -v "$(pwd)/out:/work/out" \
+  -v "$(pwd)/postgrelcomparer.toml:/work/postgrelcomparer.toml:ro" \
+  -w /work \
+  postgrelcomparer:latest
+```
+
+工作目录为 `/work` 时，会自动读取 **`postgrelcomparer.toml`**（与本地行为一致）。也可追加参数，例如 `--config /work/my.toml`。
+
+### 与集成测试 compose 的区别
+
+- **`docker-compose.yml`**：构建并运行本工具，用于生产/日常对比。
+- **`docker-compose.e2e.yml`**：拉起两个 PostgreSQL 15，用于仓库自带 E2E 脚本，**不是**本工具的默认运行方式。
+
 ## 用法
 
 ### 配置文件（推荐）
