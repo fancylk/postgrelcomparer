@@ -1,0 +1,27 @@
+# 运行 postgrelcomparer 容器：通过挂载配置文件或环境变量传入连接信息。
+# 使用前复制 postgrelcomparer.toml.example 为 postgrelcomparer.toml 并填写 URL。
+#
+#   docker compose run --rm postgrelcomparer
+#
+# 或覆盖输出目录、临时改 URL：
+#
+#   docker compose run --rm -e SOURCE_URL=... -e TARGET_URL=... -e OUTPUT_DIR=/work/out postgrelcomparer
+
+services:
+  postgrelcomparer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: postgrelcomparer:local
+    working_dir: /work
+    volumes:
+      # 对比结果写到宿主机 ./out
+      - ./out:/work/out
+      # 可选：挂载配置文件（与 working_dir 下文件名一致即可自动加载）
+      - ./postgrelcomparer.toml:/work/postgrelcomparer.toml:ro
+    environment:
+      # 若使用配置文件，可在文件中写 output_dir；此处默认与挂载卷一致
+      OUTPUT_DIR: /work/out
+      # 未使用配置文件时，可在此设置（或通过 `docker compose run -e` 传入）
+      # SOURCE_URL: postgres://user:pass@host.docker.internal:5432/srcdb
+      # TARGET_URL: postgres://user:pass@host.docker.internal:5432/dstdb
