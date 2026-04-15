@@ -103,6 +103,10 @@ pub struct Args {
     /// 是否生成幂等 SQL（默认 true）
     #[arg(long, env = "IDEMPOTENT")]
     pub idempotent: Option<bool>,
+
+    /// 对齐目标库时，删除源库中目标侧不存在的多余用户基表（DROP TABLE IF EXISTS … CASCADE，可重复执行）
+    #[arg(long, env = "DROP_EXTRA_SOURCE_TABLES")]
+    pub drop_extra_source_tables: Option<bool>,
 }
 
 /// 合并 CLI / 环境变量与配置文件后的最终参数。
@@ -124,4 +128,6 @@ pub struct ResolvedArgs {
     pub migration_repeatable_suffix: String,
     pub migration_repeatable_dir: Option<PathBuf>,
     pub idempotent: bool,
+    /// 为 true 时在结构 SQL 开头生成 DROP，去掉「仅源存在」的基表。
+    pub drop_extra_source_tables: bool,
 }

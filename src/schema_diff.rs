@@ -19,40 +19,28 @@ fn col_map(cols: &[ColumnDef]) -> BTreeMap<String, &ColumnDef> {
     cols.iter().map(|c| (c.name.clone(), c)).collect()
 }
 
+/// 结构对齐：`desired_*` 来自目标状态库（对齐基准），`migration_*` 来自待迁移源库（当前形态）。
+/// `baseline_table_ids` 为结构对比范围内的表 ID（由目标侧筛选得到）；`migration_existing_table_ids` 为该集合中在源库已存在的子集。
 pub fn diff_schemas(
-    source_tables: &BTreeSet<TableId>,
-    target_tables: &BTreeSet<TableId>,
-    source_schemas: &BTreeMap<TableId, TableSchema>,
-    target_schemas: &BTreeMap<TableId, TableSchema>,
-    source_objs: &BTreeMap<TableId, RelationObjects>,
-    target_objs: &BTreeMap<TableId, RelationObjects>,
+    baseline_table_ids: &BTreeSet<TableId>,
+    migration_existing_table_ids: &BTreeSet<TableId>,
+    desired_schemas: &BTreeMap<TableId, TableSchema>,
+    migration_schemas: &BTreeMap<TableId, TableSchema>,
+    desired_objs: &BTreeMap<TableId, RelationObjects>,
+    migration_objs: &BTreeMap<TableId, RelationObjects>,
     idempotent: bool,
 ) -> Result<SchemaDiff> {
     let mut out = SchemaDiff::default();
     let mut fk_ddls: Vec<String> = Vec::new();
     let mut deferred_trigger_ddls: Vec<String> = Vec::new();
 
-    // 待迁移库多出的表：生成带注释的 DROP（默认注释掉，避免误删）
-    for tid in target_tables.difference(source_tables) {
-        let line = format!(
-            "-- 可选：源库存在而目标库不存在的表 {}（如需对齐为目标库，请手工确认后取消注释下一行）\n-- DROP TABLE IF EXISTS {};\n",
-            tid.qualified(),
-            tid.qualified()
-        );
-        out.ddl.push(line);
-        out.table_descriptions.push(format!(
-            "表 {}：仅存在于源库（已生成注释掉的 DROP 提示）",
-            tid.qualified()
-        ));
-    }
-
-    // 目标库多出的表：在源库 CREATE
-    for tid in source_tables.difference(target_tables) {
-        let s = source_schemas
+    // 基准有、待迁移库尚无：在源库 CREATE
+    for tid in baseline_table_ids.difference(migration_existing_table_ids) {
+        let desired = desired_schemas
             .get(tid)
-            .ok_or_else(|| anyhow::anyhow!("缺少源表结构: {}", tid.qualified()))?;
-        out.ddl.push(build_create_table(s, idempotent));
-        let obj = source_objs.get(tid).cloned().unwrap_or_default();
+            .ok_or_else(|| anyhow::anyhow!("缺少期望基线表结构: {}", tid.qualified()))?;
+        out.ddl.push(build_create_table(desired, idempotent));
+        let obj = desired_objs.get(tid).cloned().unwrap_or_default();
         let extra = ddl_for_new_table_from_source(
             tid,
             &obj,
@@ -69,19 +57,19 @@ pub fn diff_schemas(
         ));
     }
 
-    // 共有表：列级差异
-    for tid in source_tables.intersection(target_tables) {
-        let s = source_schemas
+    // 共有表：列级差异（期望 vs 待迁移库当前）
+    for tid in baseline_table_ids.intersection(migration_existing_table_ids) {
+        let desired_schema = desired_schemas
             .get(tid)
-            .ok_or_else(|| anyhow::anyhow!("缺少源表结构: {}", tid.qualified()))?;
-        let t = target_schemas
+            .ok_or_else(|| anyhow::anyhow!("缺少期望基线表结构: {}", tid.qualified()))?;
+        let migration_schema = migration_schemas
             .get(tid)
-            .ok_or_else(|| anyhow::anyhow!("缺少目标表结构: {}", tid.qualified()))?;
+            .ok_or_else(|| anyhow::anyhow!("缺少待迁移库表结构: {}", tid.qualified()))?;
         let mut parts = Vec::new();
-        let sm = col_map(&s.columns);
-        let tm = col_map(&t.columns);
+        let sm = col_map(&desired_schema.columns);
+        let tm = col_map(&migration_schema.columns);
 
-        // 目标多出的列
+        // 待迁移库多出的列（基准无）：DROP
         for name in tm.keys() {
             if !sm.contains_key(name) {
                 parts.push(format!(
@@ -92,7 +80,7 @@ pub fn diff_schemas(
             }
         }
 
-        // 源有目标无：ADD
+        // 基准有、待迁移库无：ADD
         for (name, sc) in &sm {
             if !tm.contains_key(name) {
                 let mut col = format!(
@@ -122,7 +110,7 @@ pub fn diff_schemas(
             }
         }
 
-        // 共有列：类型 / NOT NULL / DEFAULT
+        // 共有列：类型 / NOT NULL / DEFAULT（按期望结构对齐到待迁移库）
         for (name, sc) in &sm {
             if let Some(tc) = tm.get(name) {
                 if sc.type_sql != tc.type_sql {
@@ -168,8 +156,8 @@ pub fn diff_schemas(
             }
         }
 
-        if s.primary_key != t.primary_key {
-            parts.extend(pk_realign_ddl(tid, s, t));
+        if desired_schema.primary_key != migration_schema.primary_key {
+            parts.extend(pk_realign_ddl(tid, desired_schema, migration_schema));
         }
 
         if !parts.is_empty() {
@@ -185,12 +173,12 @@ pub fn diff_schemas(
             ));
         }
 
-        let s_obj = source_objs.get(tid).cloned().unwrap_or_default();
-        let t_obj = target_objs.get(tid).cloned().unwrap_or_default();
+        let desired_obj = desired_objs.get(tid).cloned().unwrap_or_default();
+        let migration_obj = migration_objs.get(tid).cloned().unwrap_or_default();
         let rel_ddl = diff_relation_objects_for_shared_table(
             tid,
-            &s_obj,
-            &t_obj,
+            &desired_obj,
+            &migration_obj,
             &mut fk_ddls,
             &mut deferred_trigger_ddls,
             idempotent,
@@ -219,11 +207,11 @@ pub fn diff_schemas(
     Ok(out)
 }
 
-/// 主键列集合或顺序与源不一致时：先 DROP 目标上现有主键约束，再按源侧约束名（若有）添加主键。
-fn pk_realign_ddl(tid: &TableId, source: &TableSchema, target: &TableSchema) -> Vec<String> {
+/// 主键：先去掉待迁移库上现有主键，再按期望结构（目标基准库）添加主键。
+fn pk_realign_ddl(tid: &TableId, desired: &TableSchema, migration: &TableSchema) -> Vec<String> {
     let mut lines = Vec::new();
-    if !target.primary_key.is_empty() {
-        if let Some(ref name) = target.primary_key_constraint {
+    if !migration.primary_key.is_empty() {
+        if let Some(ref name) = migration.primary_key_constraint {
             lines.push(format!(
                 "ALTER TABLE {} DROP CONSTRAINT IF EXISTS {};",
                 tid.qualified(),
@@ -231,18 +219,18 @@ fn pk_realign_ddl(tid: &TableId, source: &TableSchema, target: &TableSchema) -> 
             ));
         } else {
             lines.push(format!(
-                "-- 表 {} 目标端存在主键但未解析到约束名，请手工 DROP 主键后再执行后续 ADD",
+                "-- 表 {} 待迁移端存在主键但未解析到约束名，请手工 DROP 主键后再执行后续 ADD",
                 tid.qualified()
             ));
         }
     }
-    if !source.primary_key.is_empty() {
-        let cols: Vec<String> = source
+    if !desired.primary_key.is_empty() {
+        let cols: Vec<String> = desired
             .primary_key
             .iter()
             .map(|c| quote_ident(c.as_str()))
             .collect();
-        if let Some(ref name) = source.primary_key_constraint {
+        if let Some(ref name) = desired.primary_key_constraint {
             lines.push(format!(
                 "ALTER TABLE {} ADD CONSTRAINT {} PRIMARY KEY ({});",
                 tid.qualified(),

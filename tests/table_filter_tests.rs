@@ -53,3 +53,54 @@ fn parse_specs() {
     assert!(s.contains(&tid("public", "t1")));
     assert!(s.contains(&tid("public", "t2")));
 }
+
+#[test]
+fn apply_schema_baseline_allows_include_only_on_source() {
+    let mut target = BTreeSet::new();
+    target.insert(tid("public", "a"));
+    let mut source = BTreeSet::new();
+    source.insert(tid("public", "a"));
+    source.insert(tid("app", "orphan"));
+    let mut inc = BTreeSet::new();
+    inc.insert(tid("public", "a"));
+    inc.insert(tid("app", "orphan"));
+    let f = TableFilter {
+        include: Some(inc),
+        exclude: BTreeSet::new(),
+    };
+    let out = f.apply_schema_baseline(&target, &source).unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(out.contains(&tid("public", "a")));
+}
+
+#[test]
+fn source_only_tables_to_drop_all_when_no_include() {
+    let mut source_only = BTreeSet::new();
+    source_only.insert(tid("app", "a"));
+    source_only.insert(tid("app", "b"));
+    let f = TableFilter {
+        include: None,
+        exclude: BTreeSet::new(),
+    };
+    let drop = f.source_only_tables_to_drop(&source_only);
+    assert_eq!(drop.len(), 2);
+}
+
+#[test]
+fn source_only_tables_to_drop_respects_include_exclude() {
+    let mut source_only = BTreeSet::new();
+    source_only.insert(tid("app", "x"));
+    source_only.insert(tid("app", "y"));
+    let mut ex = BTreeSet::new();
+    ex.insert(tid("app", "y"));
+    let mut inc = BTreeSet::new();
+    inc.insert(tid("public", "a"));
+    inc.insert(tid("app", "x"));
+    let f = TableFilter {
+        include: Some(inc),
+        exclude: ex,
+    };
+    let drop = f.source_only_tables_to_drop(&source_only);
+    assert_eq!(drop.len(), 1);
+    assert!(drop.contains(&tid("app", "x")));
+}

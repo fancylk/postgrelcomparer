@@ -36,6 +36,8 @@ pub struct FileConfig {
     pub migration_repeatable_suffix: Option<String>,
     pub migration_repeatable_dir: Option<std::path::PathBuf>,
     pub idempotent: Option<bool>,
+    /// 删除源库中目标不存在的多余用户基表（默认 true，与 CLI / 环境变量合并）
+    pub drop_extra_source_tables: Option<bool>,
 }
 
 pub fn load_file_config(path: &Path) -> Result<FileConfig> {

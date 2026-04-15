@@ -13,25 +13,56 @@ pub struct TableFilter {
 }
 
 impl TableFilter {
-    pub fn apply(&self, source_tables: &BTreeSet<TableId>) -> Result<BTreeSet<TableId>> {
+    /// 数据维度等：基准仅为目标库用户基表时，include 须全部落在 `baseline` 内。
+    pub fn apply(&self, baseline: &BTreeSet<TableId>) -> Result<BTreeSet<TableId>> {
+        self.apply_intersect_baseline(baseline, baseline)
+    }
+
+    /// 结构维度：include 中的表名可落在目标或源任一侧（仅源存在的表不参与 CREATE/ALTER，但可配合「删除源侧多余表」写入 include 以限定 DROP 范围）。
+    pub fn apply_schema_baseline(
+        &self,
+        target_ids: &BTreeSet<TableId>,
+        source_ids: &BTreeSet<TableId>,
+    ) -> Result<BTreeSet<TableId>> {
+        let legal: BTreeSet<TableId> = target_ids.union(source_ids).cloned().collect();
+        self.apply_intersect_baseline(target_ids, &legal)
+    }
+
+    fn apply_intersect_baseline(
+        &self,
+        baseline: &BTreeSet<TableId>,
+        include_legal: &BTreeSet<TableId>,
+    ) -> Result<BTreeSet<TableId>> {
         let base: BTreeSet<TableId> = if let Some(inc) = &self.include {
             if inc.is_empty() {
                 return Ok(BTreeSet::new());
             }
             for id in inc {
-                if !source_tables.contains(id) {
+                if !include_legal.contains(id) {
                     return Err(anyhow!(
-                        "表 {} 不在对齐基准库用户基表列表中（include 无效）",
+                        "表 {} 不在当前用于校验的表名合法集合中（include 无效）",
                         id.qualified()
                     ));
                 }
             }
-            source_tables.intersection(inc).cloned().collect()
+            baseline.intersection(inc).cloned().collect()
         } else {
-            source_tables.clone()
+            baseline.clone()
         };
 
         Ok(base.difference(&self.exclude).cloned().collect())
+    }
+
+    /// 源库有而目标库无的用户基表：在启用「删除源侧多余表」时候选集合；先减 exclude，再在 include 模式下仅保留仍出现在 include 中的项。
+    pub fn source_only_tables_to_drop(&self, source_only: &BTreeSet<TableId>) -> BTreeSet<TableId> {
+        let after_exclude: BTreeSet<TableId> = source_only
+            .difference(&self.exclude)
+            .cloned()
+            .collect();
+        match &self.include {
+            None => after_exclude,
+            Some(inc) => after_exclude.intersection(inc).cloned().collect(),
+        }
     }
 }
 

@@ -16,8 +16,8 @@ echo "==> 先跑主场景 e2e（生成并执行首轮增量）"
 "$ROOT/e2etest/e2e-docker.sh"
 
 echo "==> 二次执行同一份 DDL + DML（幂等性）"
-psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$OUT_DIR/incremental_schema.sql"
-psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$OUT_DIR/incremental_data.sql"
+psql "$SOURCE_URL" -v ON_ERROR_STOP=1 -f "$OUT_DIR/incremental_schema.sql"
+psql "$SOURCE_URL" -v ON_ERROR_STOP=1 -f "$OUT_DIR/incremental_data.sql"
 
 echo "==> 校验二次执行后目标仍与源一致"
 python3 - <<'PY'

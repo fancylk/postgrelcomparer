@@ -5,6 +5,7 @@
 use std::process::Command;
 
 #[test]
+#[ignore = "requires docker/psql/pg_dump; run explicitly"]
 fn e2e_table_filters_via_shell() {
     let root = env!("CARGO_MANIFEST_DIR");
     let script = format!("{root}/e2etest/e2e-table-filters.sh");

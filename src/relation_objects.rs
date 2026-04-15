@@ -311,6 +311,7 @@ pub fn ddl_for_new_table_from_source(
 }
 
 /// 共有表：对比附加对象，生成 DROP/CREATE；外键 ADD 放入 `fk_ddls`。
+/// `src`：目标状态库（期望）侧对象；`tgt`：待迁移源库当前侧对象。
 pub fn diff_relation_objects_for_shared_table(
     tid: &TableId,
     src: &RelationObjects,

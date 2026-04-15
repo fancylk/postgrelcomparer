@@ -59,4 +59,4 @@ CREATE TABLE public.serial_t (
 );
 INSERT INTO public.serial_t (v) VALUES ('x');
 
--- app.only_source 在目标不存在（由对比工具 CREATE + DML）
+-- app.only_source 在目标不存在（源侧多余表；工具生成 DROP 以对齐目标）

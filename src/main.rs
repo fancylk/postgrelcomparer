@@ -172,6 +172,10 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
         .idempotent
         .or_else(|| file.as_ref().and_then(|f| f.idempotent))
         .unwrap_or(true);
+    let drop_extra_source_tables = args
+        .drop_extra_source_tables
+        .or_else(|| file.as_ref().and_then(|f| f.drop_extra_source_tables))
+        .unwrap_or(true);
 
     Ok(ResolvedArgs {
         source_url,
@@ -190,6 +194,7 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
         migration_repeatable_suffix,
         migration_repeatable_dir,
         idempotent,
+        drop_extra_source_tables,
     })
 }
 

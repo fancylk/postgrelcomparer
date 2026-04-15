@@ -5,6 +5,7 @@ use anyhow::{anyhow, Context, Result};
 use tokio::fs;
 
 use crate::cli::{CompareContent, ResolvedArgs, SqlOutputMode};
+use crate::drop_extra::drop_source_only_table_block;
 use crate::conn::connect;
 use crate::data_diff::{append_full_table_copy, diff_table_data, DataDiffResult};
 use crate::introspect::{
@@ -260,7 +261,8 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
         args.compare_content,
         CompareContent::Schema | CompareContent::Both
     ) {
-        args.schema_filter.apply(&target_ids)?
+        args.schema_filter
+            .apply_schema_baseline(&target_ids, &source_ids)?
     } else {
         BTreeSet::new()
     };
@@ -273,7 +275,19 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
         BTreeSet::new()
     };
 
-    if schema_set.is_empty() && data_set.is_empty() {
+    let source_only: BTreeSet<TableId> = source_ids.difference(&target_ids).cloned().collect();
+    let tables_to_drop = if args.drop_extra_source_tables
+        && matches!(
+            args.compare_content,
+            CompareContent::Schema | CompareContent::Both
+        )
+    {
+        args.schema_filter.source_only_tables_to_drop(&source_only)
+    } else {
+        BTreeSet::new()
+    };
+
+    if schema_set.is_empty() && data_set.is_empty() && tables_to_drop.is_empty() {
         let msg = match args.compare_content {
             CompareContent::Schema => {
                 "结构对比的表集合为空，请检查 include / exclude / --schema-tables 配置"
@@ -290,66 +304,84 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
 
     let load_ids: BTreeSet<TableId> = schema_set.union(&data_set).cloned().collect();
 
-    let source_tables_for_schema = schema_set.clone();
-    let target_tables_for_schema: BTreeSet<TableId> = schema_set
+    let baseline_table_ids = schema_set.clone();
+    let migration_existing_table_ids: BTreeSet<TableId> = schema_set
         .iter()
         .filter(|id| source_ids.contains(*id))
         .cloned()
         .collect();
 
-    let mut source_schemas: BTreeMap<TableId, TableSchema> = BTreeMap::new();
-    let mut target_schemas: BTreeMap<TableId, TableSchema> = BTreeMap::new();
+    // 期望结构 / 对象：来自目标状态库（对齐基准）
+    let mut desired_schemas: BTreeMap<TableId, TableSchema> = BTreeMap::new();
+    // 待迁移库当前结构（仅对已存在的表拉取）
+    let mut migration_schemas: BTreeMap<TableId, TableSchema> = BTreeMap::new();
 
     for id in &load_ids {
-        source_schemas.insert(id.clone(), fetch_table_schema(&target, id).await?);
+        desired_schemas.insert(id.clone(), fetch_table_schema(&target, id).await?);
         if source_ids.contains(id) {
-            target_schemas.insert(id.clone(), fetch_table_schema(&source, id).await?);
+            migration_schemas.insert(id.clone(), fetch_table_schema(&source, id).await?);
         }
     }
 
-    let mut source_objs: BTreeMap<TableId, RelationObjects> = BTreeMap::new();
-    let mut target_objs: BTreeMap<TableId, RelationObjects> = BTreeMap::new();
+    let mut desired_objs: BTreeMap<TableId, RelationObjects> = BTreeMap::new();
+    let mut migration_objs: BTreeMap<TableId, RelationObjects> = BTreeMap::new();
     for id in &schema_set {
-        source_objs.insert(id.clone(), fetch_relation_objects(&target, id).await?);
+        desired_objs.insert(id.clone(), fetch_relation_objects(&target, id).await?);
         if source_ids.contains(id) {
-            target_objs.insert(id.clone(), fetch_relation_objects(&source, id).await?);
+            migration_objs.insert(id.clone(), fetch_relation_objects(&source, id).await?);
         }
     }
 
     let mut schema = if !schema_set.is_empty() {
         diff_schemas(
-            &source_tables_for_schema,
-            &target_tables_for_schema,
-            &source_schemas,
-            &target_schemas,
-            &source_objs,
-            &target_objs,
+            &baseline_table_ids,
+            &migration_existing_table_ids,
+            &desired_schemas,
+            &migration_schemas,
+            &desired_objs,
+            &migration_objs,
             args.idempotent,
         )?
     } else {
         crate::schema_diff::SchemaDiff::default()
     };
 
+    if let Some(drop_block) = drop_source_only_table_block(&tables_to_drop) {
+        schema.ddl.insert(0, drop_block);
+        for tid in tables_to_drop.iter().rev() {
+            schema.table_descriptions.insert(
+                0,
+                format!(
+                    "表 {}：仅存在于源库（已生成 DROP TABLE IF EXISTS … CASCADE）",
+                    tid.qualified()
+                ),
+            );
+        }
+    }
+
     let mut data_out = DataDiffResult::default();
 
     for id in &data_set {
-        let s = source_schemas
+        let desired_schema = desired_schemas
             .get(id)
             .ok_or_else(|| anyhow!("内部错误：缺少目标表结构 {}", id.qualified()))?;
         if !source_ids.contains(id) {
             // 待迁移库缺表时，从目标状态库拉全量字面量插入到待迁移库
-            append_full_table_copy(&target, s, args.idempotent, &mut data_out).await?;
+            append_full_table_copy(&target, desired_schema, args.idempotent, &mut data_out)
+                .await?;
             continue;
         }
-        let t = target_schemas
+        let migration_schema = migration_schemas
             .get(id)
             .ok_or_else(|| anyhow!("内部错误：缺少源表结构 {}", id.qualified()))?;
-        let assume_post_schema_alignment = schema_set.contains(id);
+        // 生成 DML 阶段尚未真正执行结构 SQL，不能假设列已经对齐到目标侧。
+        // 否则在筛选场景中会访问尚不存在的列（例如新增列）。
+        let assume_post_schema_alignment = false;
         let mut part = diff_table_data(
             &target,
             &source,
-            t,
-            s,
+            migration_schema,
+            desired_schema,
             assume_post_schema_alignment,
             args.idempotent,
         )
@@ -428,6 +460,14 @@ pub async fn run(args: ResolvedArgs) -> Result<()> {
     extra_summary.push(format!(
         "幂等 SQL: {}",
         if args.idempotent { "启用" } else { "关闭" }
+    ));
+    extra_summary.push(format!(
+        "删除源侧多余基表: {}",
+        if args.drop_extra_source_tables {
+            "启用"
+        } else {
+            "关闭"
+        }
     ));
     extra_summary.push("执行方向: 在源库执行 SQL，使其对齐目标库状态".to_string());
     extra_summary.push("结构对比表筛选:".to_string());

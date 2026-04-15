@@ -2,9 +2,10 @@
 name = "postgrelcomparer"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.83"
 description = "Compare two PostgreSQL databases and emit incremental DDL/DML plus a Chinese summary"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/example/postgrelcomparer"
+repository = "https://github.com/fancylk/postgrelcomparer"
 
 [dependencies]
 # 固定版本以兼容本环境 Rust 1.83 / Cargo 1.83（避免上游 crate 启用 edition2024 导致无法解析）

@@ -15,6 +15,7 @@ compare_content = "both"        # schema | data | both
 sql_output_mode = "split"       # split | merged（仅 compare_content=both 时生效）
 output_prefix = "incremental"   # SQL 文件名前缀
 idempotent = true               # 是否生成幂等 SQL（IF NOT EXISTS / ON CONFLICT 等）
+drop_extra_source_tables = true # 删除源库中目标不存在的多余用户基表（DROP IF EXISTS … CASCADE）
 
 # -----------------------------
 # 表筛选（顶层）

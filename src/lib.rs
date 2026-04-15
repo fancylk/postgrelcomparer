@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod config_file;
 pub mod conn;
+pub mod drop_extra;
 pub mod data_diff;
 pub mod emit;
 pub mod introspect;

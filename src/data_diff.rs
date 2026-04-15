@@ -19,6 +19,17 @@ pub struct DataDiffResult {
     pub per_table: BTreeMap<String, TableDataChange>,
 }
 
+/// PK / multiset 分支共用入参（折叠 `clippy::too_many_arguments`）。
+struct TableDataDiffWork<'a> {
+    source_client: &'a Client,
+    target_client: &'a Client,
+    tid: &'a TableId,
+    schema: &'a TableSchema,
+    compare_cols: &'a [String],
+    write_cols: &'a [String],
+    idempotent: bool,
+}
+
 pub async fn diff_table_data(
     source: &Client,
     target: &Client,
@@ -41,32 +52,22 @@ pub async fn diff_table_data(
         compare_cols.clone()
     };
 
+    let work = TableDataDiffWork {
+        source_client: source,
+        target_client: target,
+        tid,
+        schema,
+        compare_cols: &compare_cols,
+        write_cols: &write_cols,
+        idempotent,
+    };
+
     if schema.primary_key.is_empty() {
-        multiset_diff_no_pk(
-            source,
-            target,
-            tid,
-            schema,
-            &compare_cols,
-            &write_cols,
-            idempotent,
-            &mut out,
-        )
-        .await?;
+        multiset_diff_no_pk(&work, &mut out).await?;
         return Ok(out);
     }
 
-    pk_diff(
-        source,
-        target,
-        tid,
-        schema,
-        &compare_cols,
-        &write_cols,
-        idempotent,
-        &mut out,
-    )
-    .await?;
+    pk_diff(&work, &mut out).await?;
     Ok(out)
 }
 
@@ -110,20 +111,18 @@ pub async fn append_full_table_copy(
                     build_insert_from_literals(tid, &cols, &vals)
                 ));
             }
+        } else if idempotent {
+            out.dml.push(build_upsert_from_literals(
+                tid,
+                &cols,
+                &vals,
+                &schema.primary_key,
+            ));
         } else {
-            if idempotent {
-                out.dml.push(build_upsert_from_literals(
-                    tid,
-                    &cols,
-                    &vals,
-                    &schema.primary_key,
-                ));
-            } else {
-                out.dml.push(format!(
-                    "{};",
-                    build_insert_from_literals(tid, &cols, &vals)
-                ));
-            }
+            out.dml.push(format!(
+                "{};",
+                build_insert_from_literals(tid, &cols, &vals)
+            ));
         }
         ch.inserts += 1;
     }
@@ -291,16 +290,15 @@ fn build_guarded_insert_for_no_pk(
     )
 }
 
-async fn multiset_diff_no_pk(
-    source: &Client,
-    target: &Client,
-    tid: &TableId,
-    schema: &TableSchema,
-    compare_cols: &[String],
-    write_cols: &[String],
-    idempotent: bool,
-    out: &mut DataDiffResult,
-) -> Result<()> {
+async fn multiset_diff_no_pk(w: &TableDataDiffWork<'_>, out: &mut DataDiffResult) -> Result<()> {
+    let source = w.source_client;
+    let target = w.target_client;
+    let tid = w.tid;
+    let schema = w.schema;
+    let compare_cols = w.compare_cols;
+    let write_cols = w.write_cols;
+    let idempotent = w.idempotent;
+
     let hsql = row_hash_sql(compare_cols, tid);
     let target_sql = format!(
         "SELECT ({hsql}) AS h, {}.ctid::text AS ctid FROM {}",
@@ -424,16 +422,15 @@ async fn multiset_diff_no_pk(
     Ok(())
 }
 
-async fn pk_diff(
-    source: &Client,
-    target: &Client,
-    tid: &TableId,
-    schema: &TableSchema,
-    compare_cols: &[String],
-    write_cols: &[String],
-    idempotent: bool,
-    out: &mut DataDiffResult,
-) -> Result<()> {
+async fn pk_diff(w: &TableDataDiffWork<'_>, out: &mut DataDiffResult) -> Result<()> {
+    let source = w.source_client;
+    let target = w.target_client;
+    let tid = w.tid;
+    let schema = w.schema;
+    let compare_cols = w.compare_cols;
+    let write_cols = w.write_cols;
+    let idempotent = w.idempotent;
+
     let pk = &schema.primary_key;
     for c in pk {
         if !compare_cols.contains(c) {
@@ -639,7 +636,7 @@ mod tests {
             &["1".into()],
             &["'1'".into(), "'bob'".into()],
         )
-        .expect("should build update");
+        .unwrap();
         assert!(sql.contains("UPDATE \"public\".\"demo\" SET \"name\" = 'bob'"));
         assert!(sql.contains("\"name\" IS DISTINCT FROM 'bob'"));
 

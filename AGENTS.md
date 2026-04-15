@@ -11,11 +11,13 @@ Rust CLI that compares two PostgreSQL databases and emits incremental DDL, DML, 
 
 ## Testing
 
-- **Unit tests**: `cargo test` (runs `tests/emit_tests.rs`, `tests/table_filter_tests.rs`; no DB needed)
+- **Unit tests**: `cargo test` (runs `tests/emit_tests.rs`, `tests/table_filter_tests.rs`, `tests/drop_extra_ddl_tests.rs`; no DB needed)
 - **E2E tests** (require Docker + `psql` + `pg_dump` on host):
  - Main scenario: `./e2etest/e2e-docker.sh`
+ - Idempotent re-run: `./e2etest/e2e-docker-idempotent.sh`
  - Table-filter scenario: `./e2etest/e2e-table-filters.sh`
-  - Rust wrapper (ignored by default): `cargo test --test e2e_table_filters -- --ignored --nocapture`
+ - Drop extra source-only tables: `./e2etest/e2e-drop-extra-source-small.sh`
+  - Rust wrappers (ignored by default): `cargo test --test e2e_table_filters -- --ignored --nocapture`, `cargo test --test e2e_idempotent -- --ignored --nocapture`, `cargo test --test e2e_drop_extra_source_small -- --ignored --nocapture`
 - E2E spins up two `postgres:15-alpine` containers via `e2etest/docker-compose.e2e.yml` (source on 55432, target on 55433).
 
 ## Project Structure
@@ -31,7 +33,8 @@ Rust CLI that compares two PostgreSQL databases and emits incremental DDL, DML, 
 - `src/emit.rs` — `quote_ident` / `quote_literal` SQL escaping utilities
 - `src/summary.rs` — Chinese-language summary report builder
 - `src/table_filter.rs` — `TableFilter` (include/exclude logic) and `parse_table_specs`
-- `src/run.rs` — main orchestration: connect, introspect, diff, write `incremental.ddl`/`incremental.dml`/`summary.txt`
+- `src/drop_extra.rs` — `DROP TABLE IF EXISTS … CASCADE` block for tables present only on source (when enabled)
+- `src/run.rs` — main orchestration: connect, introspect, diff, write SQL files + `summary.txt` (default prefix `incremental`, split mode → `incremental_schema.sql` / `incremental_data.sql`)
 
 ## Key Design Decisions
 
@@ -40,15 +43,18 @@ Rust CLI that compares two PostgreSQL databases and emits incremental DDL, DML, 
 - **No-PK tables** — use physical `ctid` + row `md5` for multiset diff; generated DML is sensitive to VACUUM FULL changing ctids.
 - **Foreign keys deferred** — FK `ADD CONSTRAINT` statements are collected and emitted at the end of DDL to avoid ordering issues.
 - **Table filtering** — schema and data dimensions have independent include/exclude; see `--schema-tables`, `--data-tables`, `--schema-exclude-tables`, `--data-exclude-tables`, and `[schema]`/`[data]` TOML sections.
+- **Source-only extra tables** — by default, schema DDL begins with `DROP TABLE IF EXISTS … CASCADE` for user base tables that exist only on source (disable with `--drop-extra-source-tables false` / config).
 - **Config priority** — CLI args > env vars (`SOURCE_URL`/`TARGET_URL`/`OUTPUT_DIR`) > TOML config file > defaults (`./out`).
 - **SQL generation** — column literals use `quote_nullable()` server-side; identifier quoting uses `"double-quote"` convention.
 
 ## Output Files
 
-All written to `output_dir` (default `./out`):
-- `incremental.ddl` — schema alignment DDL (CREATE TABLE, ALTER COLUMN, indexes, constraints, triggers, sequence OWNED BY)
-- `incremental.dml` — data alignment DML (INSERT/UPDATE/DELETE)
+All written to `output_dir` (default `./out`). Default `output_prefix` is `incremental`; with `compare_content=both` and `sql_output_mode=split` (default in examples):
+- `{prefix}_schema.sql` — schema alignment DDL (CREATE TABLE, ALTER COLUMN, DROP extra source-only tables when enabled, indexes, constraints, triggers, sequence OWNED BY)
+- `{prefix}_data.sql` — data alignment DML (INSERT/UPDATE/DELETE)
 - `summary.txt` — Chinese summary with version info, filter scope, and per-table change counts
+
+With `compare_content=schema` or `data` only, a single `{prefix}.sql` is written unless migration naming / repeatable output changes paths.
 
 ## Conventions
 

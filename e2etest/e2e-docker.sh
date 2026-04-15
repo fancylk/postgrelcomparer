@@ -1,20 +1,15 @@
 #!/usr/bin/env bash
-# 端到端验证：双 PostgreSQL 15、场景 SQL、运行工具、对目标执行 DDL+DML、用 pg_dump 比对数据
+# 端到端验证：双 PostgreSQL 15、场景 SQL、运行工具、对源执行 DDL+DML、用 pg_dump 比对数据
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=e2etest/lib.sh
+source "$ROOT/e2etest/lib.sh"
 
 SOURCE_URL="${SOURCE_URL:-postgres://postgres:postgres@127.0.0.1:55432/postgres}"
 TARGET_URL="${TARGET_URL:-postgres://postgres:postgres@127.0.0.1:55433/postgres}"
 OUT_DIR="${OUT_DIR:-$ROOT/e2etest/out}"
-
-need_cmd() {
-  command -v "$1" >/dev/null 2>&1 || {
-    echo "缺少命令: $1" >&2
-    exit 1
-  }
-}
 
 need_cmd docker
 need_cmd psql
@@ -24,21 +19,6 @@ echo "==> 启动 PostgreSQL 15 (docker compose)"
 docker compose -f "$ROOT/e2etest/docker-compose.e2e.yml" up -d
 
 echo "==> 等待实例可连接"
-wait_pg() {
-  local url="$1"
-  local name="$2"
-  local i
-  for i in $(seq 1 90); do
-    if psql "$url" -v ON_ERROR_STOP=1 -c "SELECT 1" >/dev/null 2>&1; then
-      echo "    $name 就绪"
-      return 0
-    fi
-    sleep 1
-  done
-  echo "超时: 无法连接 $name ($url)" >&2
-  exit 1
-}
-
 wait_pg "$TARGET_URL" "目标库"
 wait_pg "$SOURCE_URL" "源库"
 
@@ -63,11 +43,18 @@ DML_SQL="$OUT_DIR/incremental_data.sql"
 test -f "$DDL_SQL"
 test -f "$DML_SQL"
 
-echo "==> 对目标执行 DDL"
-psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$DDL_SQL"
+echo "==> 断言：须生成对仅源表 app.only_source 的幂等 DROP（删除源侧多余基表）"
+if ! grep -Fq 'DROP TABLE IF EXISTS "app"."only_source" CASCADE;' "$DDL_SQL"; then
+  echo "失败: incremental_schema.sql 中缺少对 app.only_source 的 DROP 语句" >&2
+  head -30 "$DDL_SQL" >&2 || true
+  exit 1
+fi
 
-echo "==> 对目标执行 DML"
-psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$DML_SQL"
+echo "==> 对源执行 DDL"
+psql "$SOURCE_URL" -v ON_ERROR_STOP=1 -f "$DDL_SQL"
+
+echo "==> 对源执行 DML"
+psql "$SOURCE_URL" -v ON_ERROR_STOP=1 -f "$DML_SQL"
 
 echo "==> 校验：public + app 数据与源一致（pg_dump --column-inserts，排序后 diff）"
 dump_inserts() {

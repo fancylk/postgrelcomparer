@@ -240,7 +240,7 @@ cargo run --release -- --config ./my-config.toml
 
 输出（`summary.txt` 始终写入 `output_dir`）：
 
-- **结构 SQL**（`{prefix}_schema.sql` 或合并文件中的结构段）：在**源库**执行，使其结构向目标库对齐；包含 `CREATE TABLE`、列级 `ALTER`、表/列 **COMMENT**、索引/约束/触发器/序列归属等
+- **结构 SQL**（`{prefix}_schema.sql` 或合并文件中的结构段）：在**源库**执行，使其结构向目标库对齐；包含目标有而源缺的 `CREATE TABLE`、列级 `ALTER`、表/列 **COMMENT**、索引/约束/触发器/序列归属等；默认还会为「仅源存在、目标不存在」的用户基表生成 `DROP TABLE IF EXISTS … CASCADE`（可用 `--drop-extra-source-tables false` 关闭）
 - **数据 SQL**（`{prefix}_data.sql` 或合并文件中的数据段）：在**源库**执行，使其数据向目标库对齐；有主键使用 `INSERT`/`UPDATE`/`DELETE`（幂等模式含 `ON CONFLICT`），无主键走 `ctid` + 行 `md5` multiset 对齐
 - `summary.txt`：中文汇总（版本号、表结构变化描述、按表的增删改条数及对比模式说明）
 
@@ -257,7 +257,7 @@ cargo run --release -- --config ./my-config.toml
 | 无主键 multiset | `no_pk`：重复行 + 行数对齐（`DELETE`/`INSERT`） |
 | 触发器 | 源缺 `BEFORE UPDATE` 触发器 |
 | serial / OWNED BY | `serial_t` 多一行 + 序列归属 |
-| 仅目标存在的表 | `app.only_source`：`CREATE` + 全量 `INSERT` |
+| 仅源存在的表 | `app.only_source`：目标无此表时生成 `DROP TABLE … CASCADE`（对齐后源与目标均无该表） |
 
 ```bash
 ./e2etest/e2e-docker.sh
@@ -275,10 +275,20 @@ cargo run --release -- --config ./my-config.toml
 ./e2etest/e2e-table-filters.sh
 ```
 
-输出目录默认为 `e2etest/out-filters`。Rust 包装（默认 `#[ignore]`，需 Docker）：
+输出目录默认为 `e2etest/out-filters`。
+
+**删除源侧多余表**（最小库 + 开关校验，需 Docker）：
+
+```bash
+./e2etest/e2e-drop-extra-source-small.sh
+```
+
+Rust 包装（默认 `#[ignore]`，需 Docker；显式加 `-- --ignored`）：
 
 ```bash
 cargo test --test e2e_table_filters -- --ignored --nocapture
+cargo test --test e2e_drop_extra_source_small -- --ignored --nocapture
+cargo test --test e2e_idempotent -- --ignored --nocapture
 ```
 
 依赖：本机 **Docker**、**psql**、**pg_dump**、已能 `cargo build --release`。脚本会在 `e2etest/out` 生成对比结果，对源库执行 DDL/DML 后，用 **排序后的 `INSERT` 语句** 与目标库做 diff 校验。

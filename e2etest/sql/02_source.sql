@@ -62,7 +62,7 @@ CREATE TABLE public.serial_t (
 );
 INSERT INTO public.serial_t (id, v) VALUES (1, 'x'), (2, 'y');
 
--- 仅源存在的表（工具应 CREATE + INSERT）
+-- 仅源存在的表（对齐目标时应被 DROP；用于验证 DROP 与幂等）
 CREATE TABLE app.only_source (
     id int PRIMARY KEY,
     msg text

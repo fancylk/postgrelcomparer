@@ -4,17 +4,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=e2etest/lib.sh
+source "$ROOT/e2etest/lib.sh"
 
 SOURCE_URL="${SOURCE_URL:-postgres://postgres:postgres@127.0.0.1:55432/postgres}"
 TARGET_URL="${TARGET_URL:-postgres://postgres:postgres@127.0.0.1:55433/postgres}"
 OUT_DIR="${OUT_DIR:-$ROOT/e2etest/out-filters}"
-
-need_cmd() {
-  command -v "$1" >/dev/null 2>&1 || {
-    echo "缺少命令: $1" >&2
-    exit 1
-  }
-}
 
 need_cmd docker
 need_cmd psql
@@ -22,21 +17,6 @@ need_cmd grep
 
 echo "==> [filters e2e] 启动 PostgreSQL 15"
 docker compose -f "$ROOT/e2etest/docker-compose.e2e.yml" up -d
-
-wait_pg() {
-  local url="$1"
-  local name="$2"
-  local i
-  for i in $(seq 1 90); do
-    if psql "$url" -v ON_ERROR_STOP=1 -c "SELECT 1" >/dev/null 2>&1; then
-      echo "    $name 就绪"
-      return 0
-    fi
-    sleep 1
-  done
-  echo "超时: $name" >&2
-  exit 1
-}
 
 wait_pg "$TARGET_URL" "目标库"
 wait_pg "$SOURCE_URL" "源库"
@@ -106,9 +86,9 @@ grep -q '对比范围' "$SUM" || {
   exit 1
 }
 
-echo "==> 对目标执行 DDL + DML"
-psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$DDL"
-psql "$TARGET_URL" -v ON_ERROR_STOP=1 -f "$DML"
+echo "==> 对源执行 DDL + DML"
+psql "$SOURCE_URL" -v ON_ERROR_STOP=1 -f "$DDL"
+psql "$SOURCE_URL" -v ON_ERROR_STOP=1 -f "$DML"
 
 echo "==> 断言目标库状态"
 # filter_sync 行级应与源一致（共有列 id, v；flag 为 DDL 新增列，由 DEFAULT 填充，不参与数据 diff）
@@ -133,10 +113,10 @@ fi
 diff -q <(psql "$SOURCE_URL" -At -c "SELECT id, v FROM public.filter_skip_ddl ORDER BY id") \
   <(psql "$TARGET_URL" -At -c "SELECT id, v FROM public.filter_skip_ddl ORDER BY id") >/dev/null
 
-# filter_skip_dml：数据未同步，目标仍为 target
-T=$(psql "$TARGET_URL" -At -c "SELECT v FROM public.filter_skip_dml WHERE id=1")
-if [[ "$T" != "target" ]]; then
-  echo "filter_skip_dml 应仍为 target，实际: $T" >&2
+# filter_skip_dml：数据未同步，源仍为 source
+T=$(psql "$SOURCE_URL" -At -c "SELECT v FROM public.filter_skip_dml WHERE id=1")
+if [[ "$T" != "source" ]]; then
+  echo "filter_skip_dml 应仍为 source，实际: $T" >&2
   exit 1
 fi
 
