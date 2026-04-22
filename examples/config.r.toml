@@ -1,6 +1,7 @@
 # 真实库：生成可重复 R 脚本（配置文件驱动）
 source_url = "postgres://postgres:postgres@host.docker.internal:5433/3.0.2final"
 target_url = "postgres://postgres:postgres@host.docker.internal:5433/3.0.3final"
+# run-compare.sh 在容器内执行：请使用容器内绝对路径
 output_dir = "/work/out"
 
 compare_content = "both"
@@ -11,13 +12,41 @@ idempotent = true
 migration_repeatable = true
 migration_repeatable_name = "dqa"
 migration_repeatable_suffix = "deploysql"
-migration_repeatable_dir = "/flyway/migration/projectupdates-config-demo"
+migration_repeatable_dir = "/flyway/migration/repeatableupdates"
 
 # 用于扫描最新 V 文件并校验迁移上下文
 migration_root_dir = "/flyway/migration/versionupdates.v3.0"
 
 [schema]
-exclude = ["public.flyway_schema_history"]
+exclude = [
+    "public.flyway_schema_history",
+    "public.qrtz_blob_triggers",
+    "public.qrtz_calendars",
+    "public.qrtz_cron_triggers",
+    "public.qrtz_fired_triggers",
+    "public.qrtz_job_details",
+    "public.qrtz_locks",
+    "public.qrtz_paused_trigger_grps",
+    "public.qrtz_scheduler_state",
+    "public.qrtz_simple_triggers",
+    "public.qrtz_simprop_triggers",
+    "public.qrtz_triggers",
+    "public.air_sys_history",
+]
 
 [data]
-exclude = ["public.flyway_schema_history"]
+exclude = [
+    "public.flyway_schema_history",
+    "public.qrtz_blob_triggers",
+    "public.qrtz_calendars",
+    "public.qrtz_cron_triggers",
+    "public.qrtz_fired_triggers",
+    "public.qrtz_job_details",
+    "public.qrtz_locks",
+    "public.qrtz_paused_trigger_grps",
+    "public.qrtz_scheduler_state",
+    "public.qrtz_simple_triggers",
+    "public.qrtz_simprop_triggers",
+    "public.qrtz_triggers",
+    "public.air_sys_history",
+]

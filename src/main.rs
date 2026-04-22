@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use clap::Parser;
@@ -53,7 +53,17 @@ fn merge_specs_to_filter(
     Ok(TableFilter { include, exclude })
 }
 
+fn absolutize_path(path: PathBuf, base_dir: &Path, field_name: &str) -> Result<PathBuf> {
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    let candidate = base_dir.join(path);
+    std::path::absolute(&candidate)
+        .with_context(|| format!("解析 {field_name} 绝对路径失败: {:?}", candidate))
+}
+
 fn resolve_args(args: Args) -> Result<ResolvedArgs> {
+    let current_dir = std::env::current_dir().context("获取当前工作目录失败")?;
     let config_path = args.config.clone().or_else(|| {
         let p = Path::new("postgrelcomparer.toml");
         if p.is_file() {
@@ -67,6 +77,20 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
         Some(load_file_config(p).with_context(|| format!("加载配置 {:?}", p))?)
     } else {
         None
+    };
+
+    let config_base_dir = if let Some(ref p) = config_path {
+        let absolute_config = if p.is_absolute() {
+            p.clone()
+        } else {
+            current_dir.join(p)
+        };
+        absolute_config
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| current_dir.clone())
+    } else {
+        current_dir.clone()
     };
 
     let source_url = args
@@ -87,10 +111,13 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
             )
         })?;
 
-    let output_dir = args
-        .output_dir
-        .or_else(|| file.as_ref().and_then(|f| f.output_dir.clone()))
-        .unwrap_or_else(|| Path::new("./out").to_path_buf());
+    let output_dir = absolutize_path(
+        args.output_dir
+            .or_else(|| file.as_ref().and_then(|f| f.output_dir.clone()))
+            .unwrap_or_else(|| Path::new("./out").to_path_buf()),
+        &config_base_dir,
+        "output_dir",
+    )?;
 
     let legacy = args.tables.clone();
     let file_tables = file.as_ref().and_then(|f| f.tables.clone());
@@ -142,7 +169,9 @@ fn resolve_args(args: Args) -> Result<ResolvedArgs> {
     };
     let migration_root_dir = args
         .migration_root_dir
-        .or_else(|| file.as_ref().and_then(|f| f.migration_root_dir.clone()));
+        .or_else(|| file.as_ref().and_then(|f| f.migration_root_dir.clone()))
+        .map(|p| absolutize_path(p, &config_base_dir, "migration_root_dir"))
+        .transpose()?;
     let migration_suffix = args
         .migration_suffix
         .or_else(|| file.as_ref().and_then(|f| f.migration_suffix.clone()))

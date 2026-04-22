@@ -10,7 +10,7 @@ target_url = "postgres://user:pass@localhost:5432/target_db" # 目标库：对�
 # -----------------------------
 # 输出与对比基础参数
 # -----------------------------
-output_dir = "./out"            # 输出目录（summary.txt 与 SQL 文件写入此处）
+output_dir = "/work/out"            # 示例为 run-compare.sh（Docker）时的容器内绝对路径
 compare_content = "both"        # schema | data | both
 sql_output_mode = "split"       # split | merged（仅 compare_content=both 时生效）
 output_prefix = "incremental"   # SQL 文件名前缀
@@ -27,7 +27,7 @@ drop_extra_source_tables = true # 删除源库中目标不存在的多余用户�
 # 版本化迁移（V）参数
 # -----------------------------
 migration_naming = false                 # 启用后按最新 Vx.y.z[.w]__*.sql 自动递增生成 V 文件
-migration_root_dir = "./migrations"      # 迁移根目录（用于扫描最新 V；未设时回落到 output_dir）
+migration_root_dir = "/flyway/migration/versionupdates.v3.0"      # 示例为 run-compare.sh（Docker）时的容器内绝对路径
 migration_suffix = "__upgradesql.sql"    # V 文件后缀（示例：V3.0.2.1__upgradesql.sql）
 
 # -----------------------------
@@ -36,7 +36,7 @@ migration_suffix = "__upgradesql.sql"    # V 文件后缀（示例：V3.0.2.1__u
 migration_repeatable = false                                  # 启用后生成 R 文件
 migration_repeatable_name = "dqa"                             # R 名称中间段（示例：R__001_dqa_deploysql.sql）
 migration_repeatable_suffix = "deploysql"                     # R 名称后缀（不含 .sql）
-migration_repeatable_dir = "./flyway/migration/projectupdates" # R 输出目录（未设则默认 $flyway根目录/migration/projectupdates）
+migration_repeatable_dir = "/flyway/migration/projectupdates" # 示例为 run-compare.sh（Docker）时的容器内绝对路径
 
 # 注意：
 # 1) migration_naming 与 migration_repeatable 不能同时启用
